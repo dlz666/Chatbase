@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Chatbase adapter checks</title>
+<main></main><pre></pre>
+<script type="module">
+import gpt from '../src/adapters/chatgpt.adapter.ts';
+import gemini from '../src/adapters/gemini.adapter.ts';
+
+const page = document.querySelector('main');
+const log = document.querySelector('pre');
+const question = '你好';
+const check = (ok, name) => {
+  log.textContent += (ok ? 'PASS ' : 'FAIL ') + name + '\n';
+  if (!ok) throw Error(name);
+};
+async function exercise(site, markup, response, draft, shouldSubmit) {
+  page.innerHTML = markup;
+  const editor = page.querySelector('[contenteditable]');
+  editor.innerText = draft;
+  editor.onpaste = event => {
+    event.preventDefault();
+    editor.innerText += event.clipboardData.getData('text/plain');
+  };
+  let clicks = 0;
+  page.querySelector('button').onclick = event => {
+    event.preventDefault();
+    clicks++;
+    if (response) {
+      editor.innerText = '';
+      page.insertAdjacentHTML('beforeend', response);
+    }
+  };
+  let confirmed = false, reply = '';
+  const outcome = await new Promise(resolve => {
+    site.submitPrompt({ text:question }, () => site.observeAssistantResponse(
+      () => confirmed = true, text => reply = text, () => {}, () => resolve('done'), resolve
+    )).catch(e=>resolve(e.message));
+  });
+  check(confirmed === shouldSubmit && clicks === (draft==='other' ? 0 : 1) &&
+    (shouldSubmit ? outcome==='done' && reply==='OK' :
+      draft==='other' ? editor.innerText==='other' : outcome.includes('未确认发送')),
+    [site===gpt?'ChatGPT':'Gemini',draft || 'empty',outcome].join(' '));
+}
+const form = '<form><div data-composer-input><div class="ProseMirror" contenteditable="true" role="textbox"></div></div><button type="submit" aria-label="Send">Send</button></form>';
+const quill = '<rich-textarea><div class="ql-editor" contenteditable="true"></div></rich-textarea><gem-icon-button class="send-button submit"><button type="submit" aria-label="发送">发送</button></gem-icon-button>';
+await exercise(gpt, form, '<div data-turn-key="1"><div data-chatgpt-assistant-response><div data-response-body>OK</div></div></div>', '', true);
+await exercise(gemini, quill, '<model-response><message-content>OK</message-content></model-response>', question, true);
+await exercise(gemini, quill, '', 'other', false);
+await exercise(gpt, form, '', question, false);
+</script>

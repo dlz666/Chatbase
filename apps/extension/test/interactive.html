@@ -1,0 +1,61 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Chatbase interaction checks</title>
+<main data-turn-key="t">
+  <p data-user-message-bubble>问题</p>
+  <div data-chatgpt-assistant-response><div data-response-body><div data-dil-response>
+    <h1>第一部分</h1>
+    <div data-d-component="card">
+      <h3 data-d-component="title">角度</h3>
+      <img data-d-component="svg">
+      <div data-d-component="row"><label>夹角</label><strong></strong></div>
+      <div data-d-component="slider"><span role="slider" aria-valuenow="90" aria-valuemin="0" aria-valuemax="180"></span><span data-mark>0</span><span data-mark>180</span></div>
+      <h2 data-d-component="title" data-d-tabular-nums></h2>
+    </div>
+    <p>第二部分</p>
+    <div data-d-component="box"><button data-d-component="button" type="button">自己做完后查看解析</button></div>
+    <div data-d-component="box"><button data-d-component="button" type="button">继续提问</button></div>
+    <p>最后一行</p>
+  </div></div></div>
+</main>
+<pre>运行中</pre>
+<script type="module">
+import {adapter} from '../src/adapters/dom.ts';
+const site = adapter({session: /test\/(interactive)/,answer:'[data-chatgpt-assistant-response]',body:'[data-response-body]',stop:'.stop',login:'.login',editor:'main'});
+const page = document.querySelector('main');
+const slider=page.querySelector('[role=slider]');
+function update(n) {
+  slider.setAttribute('aria-valuenow',n);
+  page.querySelector('strong').textContent=n+'°';
+  page.querySelector('h2').textContent=String(n*n);
+  page.querySelector('img').src='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text x="1" y="20">'+n+'</text></svg>');
+}
+update(90);
+slider.onkeydown=e=>{
+  const next=e.key==='Home'?0:Number(slider.getAttribute('aria-valuenow'))+(e.key==='ArrowLeft'?-1:1);
+  slider.setAttribute('aria-valuenow',next);
+  setTimeout(()=>update(next), 1);
+};
+const [btn,other] = page.querySelectorAll('button');
+let unsafe=false;
+other.onclick=()=>unsafe=true;
+btn.onclick=()=>{
+  const open=btn.nextElementSibling;
+  btn.textContent=open?'自己做完后查看解析':'收起参考答案';
+  if(open) open.remove();
+  else btn.insertAdjacentHTML('afterend','<p>这里是解答</p><div class="katex-display"><math><semantics><annotation encoding="application/x-tex">a^2</annotation></semantics></math></div>');
+  if(open) btn.nextElementSibling?.remove();
+};
+const log = document.querySelector('pre');
+try{
+  await page.querySelector('img').decode();
+  const {content,figures}=await site.recapture('interactive','问题');
+  log.textContent=content.slice(-320)+'\n';
+  const f=figures[0];
+  log.textContent+=JSON.stringify({points:f?.frames.length,restored:slider.getAttribute('aria-valuenow'),safe:!unsafe});
+  if (content.includes('<details><summary>自己做完后查看解析</summary>') && content.includes('这里是解答') && content.includes('$$a^2$$') &&
+    f?.frames.length===181 && f.frames.every(({value,cells},i)=>value===i && cells.at(-1)===String(i*i)) && slider.getAttribute('aria-valuenow')==='90' && !unsafe && !btn.nextElementSibling)
+    log.textContent+=' PASS';
+  else log.textContent+=' FAIL';
+} catch (e) { log.textContent=e.stack }
+</script>

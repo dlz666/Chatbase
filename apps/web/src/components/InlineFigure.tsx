@@ -1,0 +1,227 @@
+import { useEffect, useState } from 'react';
+import type { Figure } from '../../../../shared/bridge';
+import { api } from '../api';
+import { MathMarkdown } from './MathMarkdown';
+
+export function MessageBody({
+  figureSetId,
+  ...props
+}: React.ComponentProps<typeof MathMarkdown> & { figureSetId?: string | null }) {
+  const [data, setData] = useState<{ id: string; figures: Figure[] }>();
+  useEffect(() => {
+    if (!figureSetId) return;
+    let cancelled = false;
+    api<Figure[]>('figures', { id: figureSetId })
+      .then((figures) => {
+        if (!cancelled) setData({ id: figureSetId, figures });
+      })
+      .catch(() => {}); // The stored Markdown still includes the original static diagram.
+    return () => {
+      cancelled = true;
+    };
+  }, [figureSetId]);
+
+  if (!data || data.id !== figureSetId) return <MathMarkdown {...props} />;
+  let tail = props.content;
+  const parts: React.ReactNode[] = [];
+  for (const [index, figure] of data.figures.entries()) {
+    const pos = tail.indexOf(figure.anchor);
+    if (pos === -1) continue;
+    if (pos) parts.push(<MathMarkdown key={index} {...props} content={tail.slice(0, pos)} />);
+    parts.push(<InlineFigure key={data.id + index} figure={figure} {...props} />);
+    tail = tail.slice(pos + figure.anchor.length);
+  }
+  return (
+    <div className="space-y-4">
+      {parts}
+      {tail.trim() && <MathMarkdown {...props} content={tail} />}
+    </div>
+  );
+}
+
+function InlineFigure({
+  figure,
+  annotations,
+  onSelectAnnotation,
+}: { figure: Figure } & React.ComponentProps<typeof MathMarkdown>) {
+  const { frames, rows, initial } = figure;
+  const [index, setIndex] = useState(() =>
+    Math.max(
+      0,
+      frames.findIndex((f) => f.value === initial)
+    )
+  );
+  const frame = frames[index];
+  const min = frames[0].value,
+    max = frames[frames.length - 1].value;
+  const title = frame.cells[rows.indexOf('title')] || '交互示意图';
+  const label = frame.cells[rows.indexOf('row')]?.split('\n')[0] || title;
+  const full = (state: typeof frame, i: number) => (figure.prefixes?.[i] ?? '') + state.cells[i];
+  const original = frames.find((f) => f.value === initial) ?? frames[0];
+  let details = figure.anchor.match(/<details>[\s\S]*?<\/details>$/)?.[0] ?? '';
+  rows.forEach((type, i) => {
+    if (type === 'detail-svg') details = details.replace(full(original, i), () => full(frame, i));
+  });
+  const rich = (s: string) => (s.includes('$') ? <MathMarkdown content={s} /> : s);
+  return (
+    <figure
+      aria-label={title}
+      className="inline-figure rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-4 flex flex-col gap-3 tabular-nums"
+    >
+      {rows.map((type, i) => {
+        const cell = full(frame, i);
+        switch (type) {
+          case 'detail-svg':
+            return null;
+          case 'grid':
+            return (
+              <div key={i} className="flex gap-2">
+                {cell.split('\n').map((pair, j) => {
+                  const [key, value] = pair.split('\t');
+                  return (
+                    <div
+                      key={j}
+                      className="min-w-0 flex-1 rounded-xl bg-[var(--bg-hover)] px-3 py-2"
+                    >
+                      <div className="text-sm text-[var(--text-secondary)]">{rich(key)}</div>
+                      <div className="text-lg font-semibold break-words">{rich(value ?? '')}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          case 'presets':
+            return (
+              <div key={i} className="flex flex-wrap gap-2">
+                {cell.split('\n').map((label, j) => {
+                  const target = /^[-+]?\d+(?:\.\d+)?(?:°|%)?$/.test(label)
+                    ? parseFloat(label)
+                    : NaN;
+                  const to = frames.findIndex((f) => f.value === target);
+                  return to < 0 ? (
+                    <span key={j}>{label}</span>
+                  ) : (
+                    <button
+                      key={j}
+                      type="button"
+                      aria-pressed={index === to}
+                      onClick={() => setIndex(to)}
+                      className="flex-1 text-sm rounded-full border border-[var(--border-strong)] py-2 px-2 hover:bg-[var(--bg-hover)] aria-pressed:bg-[var(--bg-active)] cursor-pointer"
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          case 'math':
+            return (
+              <div key={i} className="rounded-xl bg-[var(--bg-hover)] px-3 py-3 text-center">
+                {rich(cell)}
+              </div>
+            );
+          case 'svg':
+            return (
+              cell.startsWith('data:image/svg+xml') && (
+                <img key={i} src={cell} alt={title} className="w-full rounded-lg" />
+              )
+            );
+          case 'title':
+            return (
+              <h3 key={i} className="font-semibold">
+                {rich(cell)}
+              </h3>
+            );
+          case 'result':
+            return (
+              <output key={i} className="text-2xl font-semibold leading-tight">
+                {cell}
+              </output>
+            );
+          case 'divider':
+            return <hr key={i} className="border-[var(--border-strong)]" />;
+          case 'bar':
+            return (
+              <div
+                key={i}
+                className="h-2 overflow-hidden rounded-full bg-[var(--bg-active)]"
+                aria-hidden
+              >
+                <div
+                  className="bg-blue-500 h-full rounded-full"
+                  style={{ width: Math.max(0, Math.min(100, parseFloat(cell) || 0)) + '%' }}
+                />
+              </div>
+            );
+          case 'row':
+            return (
+              <div
+                key={i}
+                className="flex items-baseline justify-between gap-3 text-sm font-medium"
+              >
+                {cell.split('\n').map((v, j) => (
+                  <span key={j} className={j ? 'text-lg font-semibold' : ''}>
+                    {rich(v)}
+                  </span>
+                ))}
+              </div>
+            );
+          case 'slider':
+            return (
+              <div key={i}>
+                <input
+                  type="range"
+                  aria-label={label}
+                  min={min}
+                  max={max}
+                  step={frames[1].value - min}
+                  value={frame.value}
+                  className="block w-full cursor-pointer accent-[var(--text-primary)]"
+                  onKeyDown={(event) => {
+                    if (event.key !== 'PageUp' && event.key !== 'PageDown') return;
+                    event.preventDefault();
+                    const delta = event.key === 'PageUp' ? 10 : -10;
+                    setIndex((i) => Math.max(0, Math.min(frames.length - 1, i + delta)));
+                  }}
+                  onChange={(event) => {
+                    const target = event.currentTarget.valueAsNumber;
+                    setIndex(
+                      frames.reduce(
+                        (best, f, i) =>
+                          Math.abs(f.value - target) < Math.abs(frames[best].value - target)
+                            ? i
+                            : best,
+                        0
+                      )
+                    );
+                  }}
+                />
+                {cell && (
+                  <div className="flex justify-between mt-1 text-xs text-[var(--text-muted)]">
+                    {cell.split('\n').map((v, j) => (
+                      <span key={j}>{v}</span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          default:
+            return (
+              cell && (
+                <p key={i} className="text-sm text-[var(--text-secondary)]">
+                  {cell}
+                </p>
+              )
+            );
+        }
+      })}
+      {details && (
+        <MathMarkdown
+          content={details}
+          annotations={annotations}
+          onSelectAnnotation={onSelectAnnotation}
+        />
+      )}
+    </figure>
+  );
+}

@@ -1,0 +1,131 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+:root {
+  --bg-sidebar: #f3f4f6;
+  --bg-sidebar-active: #e4e5e9;
+  --bg-sidebar-hover: rgba(0, 0, 0, 0.045);
+  --bg-canvas: #ffffff;
+  --bg-panel: #f8f9fa;
+  --bg-elevated: #ffffff;
+  --bg-composer: #f4f4f5;
+  --bg-diagram: #0b0b0c;
+  --bg-hover: rgba(0, 0, 0, 0.045);
+  --bg-active: rgba(0, 0, 0, 0.075);
+  --border-subtle: rgba(0, 0, 0, 0.075);
+  --border-strong: rgba(0, 0, 0, 0.13);
+  --text-primary: #0d0d0d;
+  --text-sidebar: #1f1f22;
+  --text-secondary: #52525b;
+  --text-muted: #8e8e93;
+  --accent-line: #0d9488;
+  --accent-soft: rgba(13, 148, 136, 0.1);
+}
+
+/* Dark theme aligned to Codex / ChatGPT Desktop:
+   Sidebar is elevated warm charcoal (#1c1c1e), Right Main Canvas is deep obsidian (#0f0f10) */
+html.dark {
+  --bg-sidebar: #1c1c1e;
+  --bg-sidebar-active: #302e32;
+  --bg-sidebar-hover: rgba(255, 255, 255, 0.055);
+  --bg-canvas: #0f0f10;
+  --bg-panel: #161618;
+  --bg-elevated: #242427;
+  --bg-composer: #1e1e21;
+  --bg-diagram: #09090a;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-active: rgba(255, 255, 255, 0.095);
+  --border-subtle: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text-primary: #ececec;
+  --text-sidebar: #e6e6e8;
+  --text-secondary: #b4b4b8;
+  --text-muted: #8e8e93;
+  --accent-line: #2dd4bf;
+  --accent-soft: rgba(45, 212, 191, 0.11);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  /* Native ChatGPT / Codex Desktop system font stack */
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Helvetica Neue",
+    Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow: hidden;
+}
+
+.font-mono-code,
+.font-mono-num {
+  font-family: ui-monospace, SFMono-Regular, "Cascadia Code", "JetBrains Mono",
+    Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Codex-style smooth right-edge text fade instead of abrupt ellipsis */
+.sidebar-fade-text {
+  white-space: nowrap;
+  overflow: hidden;
+  mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent 100%);
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - 20px),
+    transparent 100%
+  );
+}
+
+/* Subtle native desktop scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(142, 142, 147, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(142, 142, 147, 0.38);
+}
+
+.study-prose { overflow-wrap: anywhere; }
+.study-prose > * + * { margin-top: 1rem; }
+.study-prose > * + h3 { margin-top: 1.5rem; }
+.study-prose > h3 + *, .study-prose > p + :is(ul,ol) { margin-top: .5rem; }
+.study-prose :is(ul,ol) { margin-bottom: 0; }
+.study-prose img[src^="data:image/svg+xml"] { width: 100%; }
+html:not(.dark) :is(.study-prose, .inline-figure) img[src^="data:image/svg+xml"] {
+  background: #111113;
+}
+.katex { font-size: 1.1em; }
+.katex-display {
+  margin: 0;
+  padding: .5rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.study-annotation-anchor {
+  border-bottom: 1.5px dashed var(--accent-line);
+  padding-bottom: 1px;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.study-annotation-anchor:hover {
+  background-color: var(--accent-soft);
+}

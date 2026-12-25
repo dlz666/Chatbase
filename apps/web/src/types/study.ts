@@ -1,0 +1,120 @@
+export type AIProviderId = 'chatgpt-web' | 'gemini-web' | 'claude-web' | 'merged';
+
+export type VisualWidgetType =
+  | 'magnetic-moment-loop'
+  | 'torque-dipole-field'
+  | 'eigen-transform-2d';
+
+export type VisualWidgetData =
+  | (import('../../../../shared/bridge.ts').Widget & { type?: never })
+  | {
+      id: string;
+      kind?: never;
+      type: VisualWidgetType;
+      heading: string;
+      caption: string;
+      sourceLabel: string;
+    };
+
+export interface SideChatTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  provider?: AIProviderId;
+  content: string;
+  quote?: { messageId: string; text: string };
+  timestamp?: string;
+}
+
+export interface InlineAnnotation {
+  id: string;
+  anchorText: string;
+  note: string;
+  sideChatTurns?: SideChatTurn[];
+}
+
+export interface MessageNode {
+  id: string;
+  role: 'user' | 'assistant';
+  provider?: AIProviderId;
+  rawContent: string;
+  editedContent: string | null;
+  editSummary?: string;
+  includedInContext: boolean;
+  timestamp: string;
+  visualWidget?: VisualWidgetData;
+  figureSetId?: string | null;
+  annotations?: InlineAnnotation[];
+}
+
+export type SyncStrategy = 'clean' | 'implicit_patch' | 'clean_reseed';
+
+export type TimeBucket = '今天' | '昨天' | '本周早些时候';
+
+export interface ConversationThread {
+  id: string;
+  courseId: string | null;
+  sectionId: string | null;
+  title: string;
+  pinned?: boolean;
+  timeBucket: TimeBucket;
+  updatedAt: string;
+  syncStrategy: SyncStrategy;
+  remoteSessionLabel?: string;
+  hasChatGPTSession?: boolean;
+  messages: MessageNode[];
+  sideChatMessages?: SideChatTurn[];
+}
+
+export interface SectionNode {
+  id: string;
+  code: string;
+  title: string;
+  description: string;
+  pinned?: boolean;
+}
+
+export interface ChapterNode {
+  id: string;
+  code: string;
+  title: string;
+  sections: SectionNode[];
+}
+
+export interface CourseNode {
+  id: string;
+  title: string;
+  subtitle: string;
+  chapters: ChapterNode[];
+}
+
+export interface McpToolSchema {
+  name: string;
+  signature: string;
+  description: string;
+}
+
+export const PROVIDER_META: Record<
+  AIProviderId,
+  { label: string; shortLabel: string; modeTag: string }
+> = {
+  'chatgpt-web': {
+    label: 'ChatGPT Web',
+    shortLabel: 'ChatGPT',
+    modeTag: '网页桥接 · 原生交互示意图',
+  },
+  'gemini-web': {
+    label: 'Gemini Web',
+    shortLabel: 'Gemini',
+    modeTag: '网页桥接 · 长推导与交叉核验',
+  },
+  'claude-web': {
+    label: 'Claude Web',
+    shortLabel: 'Claude',
+    modeTag: '网页桥接 · 结构化精炼表达',
+  },
+  merged: {
+    label: '多模型融合定稿',
+    shortLabel: '融合定稿',
+    modeTag: 'ChatGPT + Gemini 择优整合',
+  },
+};

@@ -1,0 +1,69 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Chatbase automatic interaction capture</title>
+<main><form><div data-composer-input><div class="ProseMirror" contenteditable="true" role="textbox"></div></div><button type="submit" aria-label="Send">Send</button></form></main>
+<pre>Running</pre>
+<template>
+  <div data-turn-key="new">
+    <p data-user-message-bubble>角度</p>
+    <div data-chatgpt-assistant-response><div data-response-body><div data-dil-response>
+      <div data-d-component="card">
+        <h1 data-d-component="title">曲线</h1>
+        <div data-d-component="grid"><div><span>角度</span><strong>60°</strong></div></div>
+        <img data-d-component="svg">
+        <div data-d-component="row"><label>角度</label><span></span></div>
+        <div data-d-component="slider"><span role="slider" aria-valuenow="60" aria-valuemin="0" aria-valuemax="360"></span></div>
+        <div data-d-component="row"><button data-d-component="button" type="button">0°</button><button data-d-component="button" type="button">180°</button></div>
+        <div data-d-component="box"><span class="katex"><math><semantics><annotation encoding="application/x-tex"></annotation></semantics></math></span></div>
+        <button type="button" data-d-component="pressable">查看解析</button>
+      </div>
+    </div></div></div>
+  </div>
+</template>
+<script type="module">
+import gpt from '../src/adapters/chatgpt.adapter.ts';
+const page=document.querySelector('main'),log=document.querySelector('pre');
+const editor=page.querySelector('[contenteditable]');
+editor.onpaste=e=>{e.preventDefault();editor.innerText=e.clipboardData.getData('text/plain')};
+let sends=0,extra=0,content='',confirmed=false;
+const image=(n,label)=>'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><!--'+'x'.repeat(18500)+'--><text x="10" y="20">'+label+n+'</text></svg>');
+page.querySelector('form').onsubmit=e=>{
+  e.preventDefault();sends++;editor.innerText='';
+  page.append(document.querySelector('template').content.cloneNode(true));
+  const slider=page.querySelector('[role=slider]'),btn=page.querySelector('[data-d-component=pressable]');
+  page.querySelectorAll('[data-d-component=button]').forEach(b=>b.onclick=()=>extra++);
+  function update(n){
+    page.querySelector('strong').textContent=n+'°';
+    page.querySelector('annotation').textContent='x='+n;
+    page.querySelector('img').src=image(n,'main');
+    if(btn.nextElementSibling) page.querySelectorAll('img')[1].src=image(n,'detail');
+  }
+  update(60);
+  slider.onkeydown=e=>{
+    const n=e.key==='Home'?0:Number(slider.getAttribute('aria-valuenow'))+(e.key==='ArrowLeft'?-1:1);
+    slider.setAttribute('aria-valuenow',n);
+    setTimeout(()=>update(n),1);
+  };
+  btn.onclick=()=>setTimeout(()=>{
+    if(btn.nextElementSibling) {
+      btn.nextElementSibling.remove();btn.nextElementSibling.remove();btn.textContent='查看解析';
+    }else{
+      btn.textContent='收起解析';
+      btn.insertAdjacentHTML('afterend','<p data-d-component="text">单位圆</p><img data-d-component="svg">');
+      setTimeout(()=>update(Number(slider.getAttribute('aria-valuenow'))), 350);
+    }
+  },10);
+};
+const fail=msg=>log.textContent='FAIL '+msg;
+await gpt.submitPrompt({text:'角度'},()=>gpt.observeAssistantResponse(()=>confirmed=true,v=>content=v,()=>{},(_,figures)=>{
+  try{
+    const f=figures[0], detail=f.rows.indexOf('detail-svg'),primary=f.rows.indexOf('svg');
+    const exact=f.frames.every(({value,cells},i)=>value===i&&f.prefixes[primary]+cells[primary]===image(i,'main')&&
+      f.prefixes[detail]+cells[detail]===image(i,'detail')&&cells[f.rows.indexOf('grid')]==='角度\t'+i+'°');
+    const ok=confirmed&&sends===1&&!extra&&exact&&f.frames.length===361&&content.includes(f.anchor)&&content.includes('<summary>查看解析</summary>')&&
+      f.frames[60].cells[f.rows.indexOf('presets')]==='0°\n180°'&&f.frames[60].cells[f.rows.indexOf('math')]==='$x=60$'&&
+      !content.includes('正在保存')&&page.querySelector('[role=slider]').getAttribute('aria-valuenow')==='60'&&page.querySelector('button[data-d-component=pressable]').textContent==='查看解析';
+    log.textContent=(ok?'PASS ':'FAIL ')+JSON.stringify({confirmed,sends,extra,exact,count:f.frames.length,rows:f.rows,bytes:JSON.stringify(f).length,math:f.frames[60].cells[f.rows.indexOf('math')]});
+  }catch(e){fail(e.message)}
+},fail)).catch(e=>fail(e.message));
+</script>
