@@ -1,18 +1,31 @@
-import { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { Figure } from '../../../../shared/bridge';
 import { api } from '../api';
 import { MathMarkdown } from './MathMarkdown';
 
-export function MessageBody({
+const figureCache = new Map<string, Figure[]>();
+
+export const MessageBody = React.memo(function MessageBody({
   figureSetId,
   ...props
 }: React.ComponentProps<typeof MathMarkdown> & { figureSetId?: string | null }) {
-  const [data, setData] = useState<{ id: string; figures: Figure[] }>();
+  const [data, setData] = useState<{ id: string; figures: Figure[] } | undefined>(() => {
+    if (!figureSetId) return undefined;
+    const cached = figureCache.get(figureSetId);
+    return cached ? { id: figureSetId, figures: cached } : undefined;
+  });
+
   useEffect(() => {
     if (!figureSetId) return;
+    const cached = figureCache.get(figureSetId);
+    if (cached) {
+      setData({ id: figureSetId, figures: cached });
+      return;
+    }
     let cancelled = false;
     api<Figure[]>('figures', { id: figureSetId })
       .then((figures) => {
+        figureCache.set(figureSetId, figures);
         if (!cancelled) setData({ id: figureSetId, figures });
       })
       .catch(() => {}); // The stored Markdown still includes the original static diagram.
@@ -37,7 +50,7 @@ export function MessageBody({
       {tail.trim() && <MathMarkdown {...props} content={tail} />}
     </div>
   );
-}
+});
 
 function InlineFigure({
   figure,

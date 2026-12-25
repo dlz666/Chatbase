@@ -9,22 +9,10 @@ declare global {
   }
 }
 
-// Prevent duplicate listener registration if executeScript re-runs in the same isolated world
-if (typeof window.__CHATBASE_CS_CLEANUP__ === 'function') {
-  try {
-    window.__CHATBASE_CS_CLEANUP__();
-  } catch {
-    // ignore
-  }
-}
+try { window.__CHATBASE_CS_CLEANUP__?.(); } catch { /* ignore */ }
 
-const site =
-  location.hostname === 'chatgpt.com'
-    ? chatgpt
-    : location.hostname === 'claude.ai'
-      ? claude
-      : gemini;
-
+const site = location.hostname === 'chatgpt.com' ? chatgpt : location.hostname === 'claude.ai' ? claude : gemini;
+const isGenericBrand = (s?: string) => !s || /^(chatgpt|gemini|claude)$/i.test(s.trim());
 let busy = false;
 
 const onConnect = (port: chrome.runtime.Port) => {
@@ -34,121 +22,63 @@ const onConnect = (port: chrome.runtime.Port) => {
   });
 };
 
-const onMessage = (
-  job: Dispatch & { id: string; type: string },
-  _: chrome.runtime.MessageSender,
-  reply: (response?: unknown) => void
-) => {
-  if (job.provider !== location.hostname.split('.')[0] + '-web') return;
+function runExclusive(task: () => Promise<unknown>, reply: (res?: unknown) => void, busyErr?: string) {
+  if (busy) {
+    if (busyErr) reply({ error: busyErr });
+    return false;
+  }
+  busy = true;
+  task().then(reply, (e: Error) => reply({ error: e.message })).finally(() => { busy = false; });
+  return true;
+}
+
+const onMessage = (job: Dispatch & { id: string; type: string }, _: chrome.runtime.MessageSender, reply: (res?: unknown) => void) => {
+  if (job.provider !== `${location.hostname.split('.')[0]}-web`) return;
 
   if (job.type === 'READY') {
-    reply({
-      state: busy ? 'STREAMING' : site.checkReadyState(),
-      remoteId: site.remoteId(),
-      hasAnswers: site.hasAnswers(),
-      draft: site.draftState(job.text),
-      temporary: site.temporary(),
-    });
-    return;
+    return reply({ state: busy ? 'STREAMING' : site.checkReadyState(), remoteId: site.remoteId(), hasAnswers: site.hasAnswers(), draft: site.draftState(job.text), temporary: site.temporary() });
   }
-
   if (job.type === 'TRY_SPA_NEW_CHAT') {
-    if (busy) {
-      reply({ ok: false });
-      return;
-    }
-    site
-      .trySpaNewChat(1600)
-      .then((ok) => reply({ ok }))
-      .catch(() => reply({ ok: false }));
+    if (busy) return reply({ ok: false });
+    site.trySpaNewChat(1600).then((ok) => reply({ ok }), () => reply({ ok: false }));
     return true;
   }
-
-  if (job.type === 'LIST_MODELS') {
-    if (busy) {
-      reply({ error: '网页正在处理消息，请稍后再同步模型列表' });
-      return;
-    }
-    busy = true;
-    site
-      .listModels()
-      .then((result) => reply(result))
-      .catch((e) => reply({ error: e.message }))
-      .finally(() => {
-        busy = false;
-      });
-    return true;
-  }
-
-  if (job.type === 'CAPTURE' && !busy && job.remoteId) {
-    busy = true;
-    site
-      .recapture(job.remoteId, job.text)
-      .then(reply, (e) => reply({ error: e.message }))
-      .finally(() => {
-        busy = false;
-      });
-    return true;
-  }
+  if (job.type === 'LIST_MODELS') return runExclusive(() => site.listModels(), reply, '网页正在处理消息，请稍后再同步模型列表');
+  if (job.type === 'CAPTURE' && job.remoteId) return runExclusive(() => site.recapture(job.remoteId!, job.text), reply);
   if (job.type !== 'DISPATCH' || busy) return;
-  busy = true;
-  const emit = (data: object) =>
-    chrome.runtime.sendMessage({ id: job.id, ...data }).catch(() => {});
-  const fail = (error: string) => {
-    busy = false;
-    emit({ type: 'ERROR', error });
-  };
 
-  async function start() {
-    if (job.remoteId && site.remoteId() !== job.remoteId) {
-      throw Error('网页会话不匹配');
-    }
-    if (!job.remoteId) {
-      await site.startNewChat(job);
-    }
-    let resolvedModel: string | undefined;
-    if (job.model || job.thinkingLevel) {
-      resolvedModel = await site.selectModel(job.model, job.thinkingLevel);
-    } else {
-      resolvedModel = site.currentModel();
-    }
-    const isGenericBrand = (s?: string) => !s || /^(chatgpt|gemini|claude)$/i.test(s.trim());
-    let content = '',
-      widget: Widget | undefined;
+  busy = true;
+  const emit = (data: object) => chrome.runtime.sendMessage({ id: job.id, ...data }).catch(() => {});
+  const fail = (error: string) => { busy = false; emit({ type: 'ERROR', error }); };
+
+  (async () => {
+    if (job.remoteId && site.remoteId() !== job.remoteId) throw Error('网页会话不匹配');
+    if (!job.remoteId) await site.startNewChat(job);
+    const resolvedModel = job.model || job.thinkingLevel ? await site.selectModel(job.model, job.thinkingLevel) : site.currentModel();
+    let content = '', widget: Widget | undefined;
     await site.submitPrompt(job, () =>
       site.observeAssistantResponse(
         () => emit({ type: 'SUBMITTED' }),
-        (text) => {
-          content = text;
-          emit({ type: 'DELTA', content });
-        },
-        (value) => {
-          widget = value;
-        },
+        (text) => emit({ type: 'DELTA', content: (content = text) }),
+        (w) => { widget = w; },
         (remoteId, figures) => {
           busy = false;
-          const liveModel = site.currentModel();
-          const requestedLabel =
-            [job.model, job.thinkingLevel].filter(Boolean).join(' ') || undefined;
+          const live = site.currentModel();
           const finalModel =
-            (!isGenericBrand(liveModel) ? liveModel : undefined) ||
+            (!isGenericBrand(live) ? live : undefined) ||
             (!isGenericBrand(resolvedModel) ? resolvedModel : undefined) ||
-            requestedLabel ||
-            undefined;
+            ([job.model, job.thinkingLevel].filter(Boolean).join(' ') || undefined);
           emit({ type: 'COMPLETE', content, widget, figures, remoteId, model: finalModel });
         },
         fail
       )
     );
-  }
-
-  start().catch((e) => fail(e.message));
+  })().catch((e: Error) => fail(e.message));
   reply({ accepted: true });
 };
 
 chrome.runtime.onConnect.addListener(onConnect);
 chrome.runtime.onMessage.addListener(onMessage);
-
 window.__CHATBASE_CS_CLEANUP__ = () => {
   chrome.runtime.onConnect.removeListener(onConnect);
   chrome.runtime.onMessage.removeListener(onMessage);

@@ -252,6 +252,16 @@ test('direct, patch, failed send, clean reseed, provider switch, side isolation 
   // clear_side resets right drawer while keeping folded Side chat archives in main thread
   await api('clear_side', { threadId });
   assert.match(JSON.stringify(await turns()), /side one/);
+  // Batch set_message_context_flag atomically promotes multiple archived turns into context
+  const archivedIds = (await turns())
+    .filter((m: { fromSideChat?: boolean; includedInContext: boolean }) => m.fromSideChat && !m.includedInContext)
+    .slice(0, 2)
+    .map((m: { id: string }) => m.id);
+  await api('set_message_context_flag', { threadId, messageIds: archivedIds, includedInContext: true });
+  assert.match(
+    JSON.stringify(await api('get_thread_messages', { threadId, onlyInContext: true })),
+    /side one/
+  );
   // promote_side creates standalone thread and removes its folded duplicate from original thread
   await send('side promo', { side: true });
   const promoted = await api('promote_side', { threadId });

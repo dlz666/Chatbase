@@ -17,8 +17,9 @@ const localUI = (origin?: string) =>
 const bridge = new WebSocketServer({ noServer: true, maxPayload: 8_000_000 });
 const ui = new WebSocketServer({ noServer: true, maxPayload: 1024 });
 function broadcast(event: object) {
+  const payload = JSON.stringify(event);
   for (const client of ui.clients)
-    if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify(event));
+    if (client.readyState === WebSocket.OPEN) client.send(payload);
 }
 
 export const server = createServer(async (req, res) => {
