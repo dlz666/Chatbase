@@ -18,4 +18,25 @@ export default adapter({
     'button[aria-label*="Temporary" i][aria-pressed="true"],button[aria-label*="关闭临时"]',
   session: /\/app\/([\w-]+)/,
   file: 'input[type=file]:not([accept^="image/"])',
+  clearDraftOnConflict: true,
+  modelPicker: {
+    triggers: [
+      '[data-test-id="bard-mode-menu-button"]',
+      'bard-mode-switcher button',
+      'button[data-test-id*="mode-switcher"]',
+      '[data-test-id="logo-pill-label-container"] button',
+      '.input-area-switch-label button',
+      'button.input-area-switch',
+    ],
+    fallbackTriggers: [
+      'input-area-v2 button[aria-haspopup="menu"]',
+      '.input-area-container button[aria-haspopup="menu"]',
+      'bard-mode-switcher [role="button"]',
+      'header button[aria-haspopup="menu"]',
+    ],
+    triggerTextRegex: /gemini|flash|pro|thinking|fast|ultra|deep|neon|helium|carbon|auto|2\.\d|3\.\d|快速|思考|推理|深度|自动/i,
+    menu: 'gem-menu[data-visible="true"],.cdk-overlay-pane .mat-mdc-menu-panel,.cdk-overlay-pane [role="menu"],.mat-mdc-menu-panel,[role="menu"],[role="listbox"]',
+    item: 'gem-menu-item,button.mat-mdc-menu-item,[role="menuitem"],[role="menuitemradio"],[role="option"]',
+    thinkingTrigger: /思考等级|thinking\s*level|reasoning\s*(level|effort)|推理等级/i,
+  },
 });

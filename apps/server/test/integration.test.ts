@@ -51,6 +51,37 @@ bridge.on('message', (data) => {
   const job = JSON.parse(data.toString());
   jobs.push(job);
   const id = job.id;
+  if (job.type === 'LIST_MODELS') {
+    bridge.send(
+      JSON.stringify({
+        type: 'MODELS',
+        id,
+        provider: job.provider,
+        current: job.provider === 'gemini-web' ? 'Neon 高' : 'Thinking',
+        currentThinkingLevel: job.provider === 'gemini-web' ? '高' : undefined,
+        models:
+          job.provider === 'gemini-web'
+            ? [
+                { id: '自动', label: '自动', description: '根据需求调整回答' },
+                { id: '日常帮助', label: '日常帮助', description: 'Helium' },
+                { id: '更深入的分析', label: '更深入的分析', description: 'Neon' },
+              ]
+            : [
+                { id: 'Auto', label: 'Auto', description: '自动决定' },
+                { id: 'Thinking', label: 'Thinking', description: '深度思考' },
+              ],
+        thinkingLevels:
+          job.provider === 'gemini-web'
+            ? [
+                { id: '低', label: '低', description: '快速、高效' },
+                { id: '中', label: '中', description: '深度适中' },
+                { id: '高', label: '高', description: '超级详尽' },
+              ]
+            : undefined,
+      })
+    );
+    return;
+  }
   if (job.type === 'DISPATCH' && job.text === 'slider test') {
     const content = '图示\n\n<details><summary>查看解析</summary>\n\n单位圆\n\n</details>';
     const frames = Array.from({ length: 361 }, (_, value) => ({
@@ -116,6 +147,7 @@ bridge.on('message', (data) => {
       type: 'COMPLETE',
       id,
       content: 'old result',
+      model: [job.model, job.thinkingLevel].filter(Boolean).join(' ') || undefined,
       remoteId: job.remoteId ?? 'url-' + jobs.length,
       widget: {
         id: 'test-' + id,
@@ -270,4 +302,62 @@ test('context.md threshold includes wrapper', () => {
   const result = migration('x'.repeat(length), 'q');
   assert.equal(result.markdownAttachment?.length, 6000);
   assert.ok(!result.text.includes('xxx'));
+});
+
+test('model discovery, selection, side-chat persistence and compare models', async () => {
+  const listed = await api('models', { provider: 'gemini-web' });
+  assert.equal(listed.provider, 'gemini-web');
+  assert.equal(listed.current, 'Neon 高');
+  assert.equal(listed.currentThinkingLevel, '高');
+  assert.equal(listed.models.length, 3);
+  assert.equal(listed.thinkingLevels.length, 3);
+
+  const { id: threadId } = await api('create_thread', { sectionId: null, title: 'model test' });
+  await api('send', {
+    threadId,
+    provider: 'chatgpt-web',
+    model: 'Thinking',
+    thinkingLevel: '高',
+    content: 'first model turn',
+  });
+  const firstJob = jobs.at(-1)!;
+  assert.equal(firstJob.model, 'Thinking');
+  assert.equal(firstJob.thinkingLevel, '高');
+  const boundRemote = 'url-' + jobs.length;
+
+  await api('send', {
+    threadId,
+    provider: 'chatgpt-web',
+    model: 'Pro',
+    content: 'second model turn',
+  });
+  const secondJob = jobs.at(-1)!;
+  assert.equal(secondJob.model, 'Pro');
+  assert.equal(secondJob.remoteId, boundRemote);
+
+  const msgs = await api('get_thread_messages', { threadId });
+  assert.equal(msgs[1].model, 'Thinking 高');
+  assert.equal(msgs[3].model, 'Pro');
+
+  await api('send', {
+    threadId,
+    provider: 'gemini-web',
+    model: '更深入的分析',
+    thinkingLevel: '高',
+    content: 'side model turn',
+    side: true,
+  });
+  const promoted = await api('promote_side', { threadId });
+  const promotedMsgs = await api('get_thread_messages', { threadId: promoted.id });
+  assert.equal(promotedMsgs.at(-1).model, '更深入的分析 高');
+
+  const compared = await api('compare', {
+    threadId,
+    content: 'dual model test',
+    chatgptModel: 'Thinking',
+    geminiModel: '更深入的分析',
+    geminiThinkingLevel: '高',
+  });
+  assert.equal(compared.chatgptModel, 'Thinking');
+  assert.equal(compared.geminiModel, '更深入的分析 高');
 });

@@ -64,6 +64,22 @@ const onMessage = (
     return true;
   }
 
+  if (job.type === 'LIST_MODELS') {
+    if (busy) {
+      reply({ error: '网页正在处理消息，请稍后再同步模型列表' });
+      return;
+    }
+    busy = true;
+    site
+      .listModels()
+      .then((result) => reply(result))
+      .catch((e) => reply({ error: e.message }))
+      .finally(() => {
+        busy = false;
+      });
+    return true;
+  }
+
   if (job.type === 'CAPTURE' && !busy && job.remoteId) {
     busy = true;
     site
@@ -90,6 +106,13 @@ const onMessage = (
     if (!job.remoteId) {
       await site.startNewChat(job);
     }
+    let resolvedModel: string | undefined;
+    if (job.model || job.thinkingLevel) {
+      resolvedModel = await site.selectModel(job.model, job.thinkingLevel);
+    } else {
+      resolvedModel = site.currentModel();
+    }
+    const isGenericBrand = (s?: string) => !s || /^(chatgpt|gemini|claude)$/i.test(s.trim());
     let content = '',
       widget: Widget | undefined;
     await site.submitPrompt(job, () =>
@@ -104,7 +127,15 @@ const onMessage = (
         },
         (remoteId, figures) => {
           busy = false;
-          emit({ type: 'COMPLETE', content, widget, figures, remoteId });
+          const liveModel = site.currentModel();
+          const requestedLabel =
+            [job.model, job.thinkingLevel].filter(Boolean).join(' ') || undefined;
+          const finalModel =
+            (!isGenericBrand(liveModel) ? liveModel : undefined) ||
+            (!isGenericBrand(resolvedModel) ? resolvedModel : undefined) ||
+            requestedLabel ||
+            undefined;
+          emit({ type: 'COMPLETE', content, widget, figures, remoteId, model: finalModel });
         },
         fail
       )

@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS threads (
 );
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads ON DELETE CASCADE,
-  role TEXT NOT NULL CHECK(role IN ('user','assistant')), provider TEXT,
+  role TEXT NOT NULL CHECK(role IN ('user','assistant')), provider TEXT, model TEXT,
   raw_content TEXT NOT NULL, edited_content TEXT, included_in_context INTEGER NOT NULL DEFAULT 1,
   visual_widget_json TEXT, annotations_json TEXT, sort_order INTEGER NOT NULL,
   created_at INTEGER NOT NULL, UNIQUE(thread_id, sort_order)
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS side_context (
 );
 CREATE TABLE IF NOT EXISTS side_chat_messages (
   id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads ON DELETE CASCADE,
-  role TEXT NOT NULL CHECK(role IN ('user','assistant')), provider TEXT, content TEXT NOT NULL,
+  role TEXT NOT NULL CHECK(role IN ('user','assistant')), provider TEXT, model TEXT, content TEXT NOT NULL,
   quote_json TEXT, created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS side_by_thread ON side_chat_messages(thread_id,created_at);

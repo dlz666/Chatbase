@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Chatbase Web Bridge",
-  "version": "0.2.3",
+  "version": "0.2.5",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0ZH/Vi9JnsUKYv6luepOebLGLQEJtVN0EBfy8P9/W2qAj6wCwLzUQvVRAHEPVFU+WDilLmvNAS6RFMMz11BYs9IJzBSPefRv3eD/81eZMlVzphIKy7bFRub/n1PEQJN+GS+UQPr03bYWbVnqeN/gz7mxE1ggYIq1NU0rf0JNIzz3WHFW84oYbsnaCGL8cZhX3LC3SLxR91Ts5oNH9WlLuQyUHNEnY8adkIdHuRMiLQNk2+JsUwgc98WxfLKbP2HsO49U/07FdoUWTG71+k9wtKN/YI5S1GbnWpPtSPv7rIow+/x7wCyKq5tjhIJ5HIKhbdX09kqbyJRW5ISNKBZriwIDAQAB",
   "permissions": [

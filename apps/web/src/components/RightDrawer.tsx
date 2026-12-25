@@ -16,6 +16,13 @@ import {
 } from '../types/study';
 import { ProviderGlyph } from './Icons';
 import { MathMarkdown } from './MathMarkdown';
+import {
+  ModelSelector,
+  SelectedModelsMap,
+  SelectedThinkingLevelsMap,
+  SyncedModelsMap,
+  WebProviderId,
+} from './ModelSelector';
 import { VisualWidgetCard } from './VisualWidgets';
 
 export interface SideChatContextQuote {
@@ -24,16 +31,26 @@ export interface SideChatContextQuote {
 }
 
 interface RightDrawerProps {
-  stream?:import('../api').Stream;
+  stream?: import('../api').Stream;
   openSideChat: boolean;
   sideChatTurns: SideChatTurn[];
   sideChatQuote: SideChatContextQuote | null;
   pinnedWidget: VisualWidgetData | null;
   activeTab: 'sidechat' | 'visual';
+  selectedModels: SelectedModelsMap;
+  selectedThinkingLevels: SelectedThinkingLevelsMap;
+  syncedModels: SyncedModelsMap;
+  syncingModelProvider: WebProviderId | null;
+  modelSyncErrors: Partial<Record<WebProviderId, string>>;
+  onSelectModel: (provider: WebProviderId, model?: string) => void;
+  onSelectThinkingLevel: (provider: WebProviderId, level?: string) => void;
+  onSyncModels: (provider: WebProviderId) => Promise<void>;
   onChangeTab: (tab: 'sidechat' | 'visual') => void;
   onSendSideChat: (params: {
     content: string;
     provider: AIProviderId;
+    model?: string;
+    thinkingLevel?: string;
     quote?: SideChatContextQuote | null;
   }) => Promise<unknown>;
   onClearSideChat: () => void;
@@ -49,11 +66,20 @@ interface RightDrawerProps {
 }
 
 export function RightDrawer({
-  openSideChat, stream,
+  openSideChat,
+  stream,
   sideChatTurns,
   sideChatQuote,
   pinnedWidget,
   activeTab,
+  selectedModels,
+  selectedThinkingLevels,
+  syncedModels,
+  syncingModelProvider,
+  modelSyncErrors,
+  onSelectModel,
+  onSelectThinkingLevel,
+  onSyncModels,
   onChangeTab,
   onSendSideChat,
   onClearSideChat,
@@ -64,7 +90,7 @@ export function RightDrawer({
   onUnpinWidget,
 }: RightDrawerProps) {
   const [input, setInput] = useState('');
-  const [provider, setProvider] = useState<AIProviderId>('chatgpt-web');
+  const [provider, setProvider] = useState<WebProviderId>('chatgpt-web');
   const [savedToast, setSavedToast] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
@@ -88,11 +114,16 @@ export function RightDrawer({
     const trimmed = input.trim();
     if (!trimmed || stream) return;
     setInput('');
-    if (!await onSendSideChat({
-      content: trimmed,
-      provider,
-      quote: sideChatQuote,
-    })) setInput(text=>text || trimmed);
+    if (
+      !(await onSendSideChat({
+        content: trimmed,
+        provider,
+        model: selectedModels[provider],
+        thinkingLevel: selectedThinkingLevels[provider],
+        quote: sideChatQuote,
+      }))
+    )
+      setInput((text) => text || trimmed);
   };
 
   return (
@@ -224,6 +255,11 @@ export function RightDrawer({
                           className="w-3 h-3"
                         />
                         {PROVIDER_META[turn.provider ?? 'chatgpt-web'].shortLabel}
+                        {turn.model && (
+                          <span className="text-[11px] text-[var(--text-muted)]">
+                            · {turn.model}
+                          </span>
+                        )}
                       </span>
 
                       {sideChatQuote && (
@@ -293,9 +329,9 @@ export function RightDrawer({
                 className="w-full resize-none bg-transparent px-2 py-1 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
               />
 
-              <div className="pt-1 px-1 flex items-center justify-between">
+              <div className="pt-1 px-1 flex items-center justify-between gap-1.5">
                 <div className="flex items-center gap-1">
-                  {(['chatgpt-web', 'gemini-web'] as AIProviderId[]).map((id) => (
+                  {(['chatgpt-web', 'gemini-web'] as WebProviderId[]).map((id) => (
                     <button
                       key={id}
                       type="button"
@@ -312,13 +348,29 @@ export function RightDrawer({
                   ))}
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={!input.trim() || !!stream}
-                  className="w-7 h-7 rounded-full bg-[var(--text-primary)] text-[var(--bg-canvas)] disabled:opacity-30 flex items-center justify-center shrink-0 cursor-pointer"
-                >
-                  <ArrowUp className="w-3.5 h-3.5 stroke-[2.2]" />
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <ModelSelector
+                    provider={provider}
+                    compact
+                    align="right"
+                    value={selectedModels[provider]}
+                    thinkingLevel={selectedThinkingLevels[provider]}
+                    synced={syncedModels[provider]}
+                    syncing={syncingModelProvider === provider}
+                    syncError={modelSyncErrors[provider]}
+                    onChange={(m) => onSelectModel(provider, m)}
+                    onChangeThinkingLevel={(l) => onSelectThinkingLevel(provider, l)}
+                    onSync={onSyncModels}
+                  />
+
+                  <button
+                    type="submit"
+                    disabled={!input.trim() || !!stream}
+                    className="w-7 h-7 rounded-full bg-[var(--text-primary)] text-[var(--bg-canvas)] disabled:opacity-30 flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <ArrowUp className="w-3.5 h-3.5 stroke-[2.2]" />
+                  </button>
+                </div>
               </div>
             </div>
           </form>

@@ -20,4 +20,19 @@ export default adapter({
     '[data-testid*="temporary"][aria-pressed="true"],button[aria-label*="Temporary chat" i][aria-pressed=true],button[aria-label*="Turn off temporary" i],button[aria-label*="关闭临时"]',
   session: /\/c\/([\w-]+)/,
   file: 'input[type=file]:not([accept^="image/"])',
+  modelPicker: {
+    triggers: [
+      'button[data-testid="model-switcher-dropdown-button"]',
+      '[data-testid="model-switcher-dropdown-button"]',
+    ],
+    fallbackTriggers: [
+      'main header button[aria-haspopup="menu"]',
+      'header button[aria-haspopup="menu"]',
+    ],
+    triggerTextRegex: /chatgpt|gpt|o[134]|auto|instant|thinking|pro|mini|自动|即时|思考|推理/i,
+    menu: '[data-radix-popper-content-wrapper] [role="menu"],[role="menu"],[role="listbox"]',
+    item: '[role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="option"]',
+    subMenuTriggers: /legacy models|more models|旧版模型|更多模型/i,
+    thinkingTrigger: /thinking\s*(time|effort|level)|reasoning\s*effort|思考(时间|等级|深度)/i,
+  },
 });

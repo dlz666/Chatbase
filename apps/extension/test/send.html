@@ -36,15 +36,23 @@ async function exercise(site, markup, response, draft, shouldSubmit) {
       () => confirmed = true, text => reply = text, () => {}, () => resolve('done'), resolve
     )).catch(e=>resolve(e.message));
   });
-  check(confirmed === shouldSubmit && clicks === (draft==='other' ? 0 : 1) &&
-    (shouldSubmit ? outcome==='done' && reply==='OK' :
-      draft==='other' ? editor.innerText==='other' : outcome.includes('未确认发送')),
-    [site===gpt?'ChatGPT':'Gemini',draft || 'empty',outcome].join(' '));
+  const expectClear = site === gemini && draft === 'other';
+  check(
+    confirmed === shouldSubmit &&
+      clicks === (draft === 'other' && !expectClear ? 0 : 1) &&
+      (shouldSubmit
+        ? outcome === 'done' && reply === 'OK'
+        : draft === 'other' && !expectClear
+          ? editor.innerText === 'other'
+          : outcome.includes('未确认发送')),
+    [site === gpt ? 'ChatGPT' : 'Gemini', draft || 'empty', outcome].join(' ')
+  );
 }
 const form = '<form><div data-composer-input><div class="ProseMirror" contenteditable="true" role="textbox"></div></div><button type="submit" aria-label="Send">Send</button></form>';
 const quill = '<rich-textarea><div class="ql-editor" contenteditable="true"></div></rich-textarea><gem-icon-button class="send-button submit"><button type="submit" aria-label="发送">发送</button></gem-icon-button>';
 await exercise(gpt, form, '<div data-turn-key="1"><div data-chatgpt-assistant-response><div data-response-body>OK</div></div></div>', '', true);
+await exercise(gpt, form, '', 'other', false);
 await exercise(gemini, quill, '<model-response><message-content>OK</message-content></model-response>', question, true);
-await exercise(gemini, quill, '', 'other', false);
+await exercise(gemini, quill, '<model-response><message-content>OK</message-content></model-response>', 'other', true);
 await exercise(gpt, form, '', question, false);
 </script>

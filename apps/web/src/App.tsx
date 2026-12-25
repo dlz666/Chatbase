@@ -3,10 +3,17 @@ import { ChevronDown, Layers, MessageSquarePlus, Moon, PanelLeft, Plus, Sun } fr
 import { ConversationView } from './components/ConversationView';
 import { HierarchyDialog, HierarchyModalConfig } from './components/HierarchyDialog';
 import { McpModal } from './components/McpModal';
+import {
+  SelectedModelsMap,
+  SelectedThinkingLevelsMap,
+  SyncedModelsMap,
+  WebProviderId,
+} from './components/ModelSelector';
 import { RightDrawer, SideChatContextQuote } from './components/RightDrawer';
 import { SectionHubView } from './components/SectionHubView';
 import { Sidebar } from './components/Sidebar';
-import { useKnowledgeBase } from './api';
+import { api, useKnowledgeBase } from './api';
+import type { ModelListResult } from '../../../shared/bridge';
 import {
   AIProviderId,
   ChapterNode,
@@ -45,6 +52,96 @@ export function App() {
   const [rightTab, setRightTab] = useState<'sidechat' | 'visual'>('sidechat');
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
   const [hierarchyModal, setHierarchyModal] = useState<HierarchyModalConfig | null>(null);
+
+  // Per-provider conversation model & thinking-level selection + synced live webpage models
+  const [selectedModels, setSelectedModels] = useState<SelectedModelsMap>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('chatbase-selected-models') || '{}');
+    } catch {
+      return {};
+    }
+  });
+  const [selectedThinkingLevels, setSelectedThinkingLevels] = useState<SelectedThinkingLevelsMap>(
+    () => {
+      try {
+        return JSON.parse(localStorage.getItem('chatbase-thinking-levels') || '{}');
+      } catch {
+        return {};
+      }
+    }
+  );
+  const [syncedModels, setSyncedModels] = useState<SyncedModelsMap>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('chatbase-synced-models') || '{}');
+    } catch {
+      return {};
+    }
+  });
+  const [syncingModelProvider, setSyncingModelProvider] = useState<WebProviderId | null>(null);
+  const [modelSyncErrors, setModelSyncErrors] = useState<Partial<Record<WebProviderId, string>>>(
+    {}
+  );
+
+  useEffect(() => {
+    localStorage.setItem('chatbase-selected-models', JSON.stringify(selectedModels));
+  }, [selectedModels]);
+
+  useEffect(() => {
+    localStorage.setItem('chatbase-thinking-levels', JSON.stringify(selectedThinkingLevels));
+  }, [selectedThinkingLevels]);
+
+  useEffect(() => {
+    localStorage.setItem('chatbase-synced-models', JSON.stringify(syncedModels));
+  }, [syncedModels]);
+
+  const handleSelectModel = useCallback((provider: WebProviderId, model?: string) => {
+    setSelectedModels((prev) => {
+      const next = { ...prev };
+      if (model) next[provider] = model;
+      else delete next[provider];
+      return next;
+    });
+  }, []);
+
+  const handleSelectThinkingLevel = useCallback((provider: WebProviderId, level?: string) => {
+    setSelectedThinkingLevels((prev) => {
+      const next = { ...prev };
+      if (level) next[provider] = level;
+      else delete next[provider];
+      return next;
+    });
+  }, []);
+
+  const handleSyncModels = useCallback(async (provider: WebProviderId) => {
+    setSyncingModelProvider(provider);
+    setModelSyncErrors((prev) => ({ ...prev, [provider]: undefined }));
+    try {
+      const result = await api<ModelListResult>('models', { provider });
+      setSyncedModels((prev) => ({
+        ...prev,
+        [provider]: {
+          current: result.current,
+          currentThinkingLevel: result.currentThinkingLevel,
+          models: result.models,
+          thinkingLevels: result.thinkingLevels,
+          syncedAt: Date.now(),
+        },
+      }));
+      if (!result.models.length) {
+        setModelSyncErrors((prev) => ({
+          ...prev,
+          [provider]: '未在网页读取到下拉模型项，请确认对应网页标签已加载并登录',
+        }));
+      }
+    } catch (e) {
+      setModelSyncErrors((prev) => ({
+        ...prev,
+        [provider]: e instanceof Error ? e.message : '同步模型列表失败',
+      }));
+    } finally {
+      setSyncingModelProvider((cur) => (cur === provider ? null : cur));
+    }
+  }, []);
 
   // Left-right drag resize handlers for Sidebar
   const handleStartResize = useCallback((e: React.MouseEvent) => {
@@ -255,10 +352,14 @@ export function App() {
   const handleCreateSectionThread = async ({
     sectionId,
     provider,
+    model,
+    thinkingLevel,
     prompt,
   }: {
     sectionId: string;
-    provider: AIProviderId;
+    provider: WebProviderId;
+    model?: string;
+    thinkingLevel?: string;
     prompt: string;
   }) => {
     const result = await run('create_thread', { sectionId, title: prompt.slice(0, 26) });
@@ -268,6 +369,8 @@ export function App() {
         !(await run('send', {
           threadId: result.id,
           provider,
+          model,
+          thinkingLevel,
           content: prompt,
           temporary: temporary(),
         }))
@@ -285,7 +388,13 @@ export function App() {
       messageId,
       includedInContext: !activeThread?.messages.find((m) => m.id === messageId)?.includedInContext,
     });
-  type Question = { content: string; provider: AIProviderId; quote?: SideChatContextQuote | null };
+  type Question = {
+    content: string;
+    provider: AIProviderId;
+    model?: string;
+    thinkingLevel?: string;
+    quote?: SideChatContextQuote | null;
+  };
   const handleSendMessageInThread = (params: Question) =>
     run('send', { threadId, ...params, temporary: temporary() });
   const handleSendSideChat = (params: Question) => run('send', { threadId, ...params, side: true });
@@ -293,6 +402,7 @@ export function App() {
     prompt: string;
     chosenContent: string;
     provider: AIProviderId;
+    model?: string;
   }) => run('adopt', { threadId, ...params });
 
   const handleOpenSideChatWithQuote = (
@@ -309,6 +419,8 @@ export function App() {
       return handleSendSideChat({
         content: initialPrompt,
         provider: 'chatgpt-web',
+        model: selectedModels['chatgpt-web'],
+        thinkingLevel: selectedThinkingLevels['chatgpt-web'],
         quote: quoteObj,
       });
     }
@@ -540,6 +652,14 @@ export function App() {
               chapter={activeLocation.chapter}
               section={activeLocation.section}
               threads={threads.filter((t) => t.sectionId === activeLocation.section.id)}
+              selectedModels={selectedModels}
+              selectedThinkingLevels={selectedThinkingLevels}
+              syncedModels={syncedModels}
+              syncingModelProvider={syncingModelProvider}
+              modelSyncErrors={modelSyncErrors}
+              onSelectModel={handleSelectModel}
+              onSelectThinkingLevel={handleSelectThinkingLevel}
+              onSyncModels={handleSyncModels}
               onSelectThread={handleSelectThread}
               onCreateThreadWithMessage={handleCreateSectionThread}
             />
@@ -553,8 +673,26 @@ export function App() {
                   ? failedDraft?.text
                   : undefined
               }
+              selectedModels={selectedModels}
+              selectedThinkingLevels={selectedThinkingLevels}
+              syncedModels={syncedModels}
+              syncingModelProvider={syncingModelProvider}
+              modelSyncErrors={modelSyncErrors}
+              onSelectModel={handleSelectModel}
+              onSelectThinkingLevel={handleSelectThinkingLevel}
+              onSyncModels={handleSyncModels}
               onRecapture={(messageId) => run('recapture', { threadId, messageId })}
-              onCompare={(content) => run('compare', { threadId, content, temporary: temporary() })}
+              onCompare={(content, models) =>
+                run('compare', {
+                  threadId,
+                  content,
+                  temporary: temporary(),
+                  chatgptModel: models?.chatgptModel,
+                  geminiModel: models?.geminiModel,
+                  chatgptThinkingLevel: models?.chatgptThinkingLevel,
+                  geminiThinkingLevel: models?.geminiThinkingLevel,
+                })
+              }
               pinnedWidgetId={pinnedWidgetId}
               onTogglePinWidget={(wId) => {
                 if (pinnedWidgetId === wId) {
@@ -588,6 +726,14 @@ export function App() {
         sideChatQuote={sideChatQuote}
         pinnedWidget={pinnedWidgetData}
         activeTab={rightTab}
+        selectedModels={selectedModels}
+        selectedThinkingLevels={selectedThinkingLevels}
+        syncedModels={syncedModels}
+        syncingModelProvider={syncingModelProvider}
+        modelSyncErrors={modelSyncErrors}
+        onSelectModel={handleSelectModel}
+        onSelectThinkingLevel={handleSelectThinkingLevel}
+        onSyncModels={handleSyncModels}
         onChangeTab={setRightTab}
         onSendSideChat={handleSendSideChat}
         onClearSideChat={handleClearSideChat}

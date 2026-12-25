@@ -1,6 +1,6 @@
 import { captureInteractions } from './interactive';
 import TurndownService from 'turndown';
-import type { Dispatch, Widget, Figure } from '../../../../shared/bridge';
+import type { Dispatch, Widget, Figure, ModelOption } from '../../../../shared/bridge';
 
 const md = new TurndownService({ codeBlockStyle: 'fenced', headingStyle: 'atx' });
 md.remove(['script', 'style', 'button', 'iframe', 'nav', 'footer']);
@@ -262,6 +262,16 @@ async function prepareTurnImages(root: HTMLElement) {
   );
 }
 
+export interface ModelPickerConfig {
+  triggers: string[];
+  fallbackTriggers?: string[];
+  triggerTextRegex: RegExp;
+  menu: string;
+  item: string;
+  subMenuTriggers?: RegExp;
+  thinkingTrigger?: RegExp;
+}
+
 export interface Site {
   editor: string;
   send: string;
@@ -276,6 +286,155 @@ export interface Site {
   temporaryActive: string;
   file: string;
   session: RegExp;
+  clearDraftOnConflict?: boolean;
+  modelPicker?: ModelPickerConfig;
+}
+
+const ICON_LIGATURES =
+  /^(keyboard_arrow_down|keyboard_arrow_up|keyboard_arrow_right|expand_more|expand_less|arrow_drop_down|arrow_drop_up|chevron_right|chevron_left|chevron_down|check|check_circle|done|radio_button_checked|radio_button_unchecked|auto_awesome|sparkles?|bolt|psychology|diamond|lock|star|verified|new_releases|info|help|more_vert|more_horiz|close)$/i;
+
+const IGNORED_UI_TEXT_SELECTOR =
+  'svg,mat-icon,.mat-icon,.material-icons,.material-symbols-outlined,.material-symbols-rounded,.google-symbols,.sr-only,[class*="sr-only"],script,style';
+
+const SKIP_MODEL_ITEM_RE =
+  /^(upgrade|get\s+plus|get\s+pro|subscribe|temporary|new\s+chat|settings|manage|customize|learn\s+more|升级|订阅|临时对话|新对话|设置|管理|了解更多)/i;
+
+const BADGE_ONLY_RE = /^(新|new|beta|preview)$/i;
+
+const GENERIC_BRAND_RE = /^(chatgpt|gemini|claude)$/i;
+
+const MODEL_ALIAS_GROUPS: string[][] = [
+  ['auto', '自动'],
+  ['instant', '即时', '快速回答'],
+  ['fast', 'flash', '快速', '极速'],
+  ['thinking', 'think', 'reasoning', '思考', '思考型', '推理', '深度思考'],
+  ['pro', '专业', '专业版', '进阶'],
+  ['deep research', '深度研究'],
+  ['低', 'low', 'light', 'minimal'],
+  ['中', 'medium', 'standard', 'balanced', '适中'],
+  ['高', 'high', 'extended', 'heavy', 'max'],
+  ['sonnet'],
+  ['opus'],
+  ['haiku'],
+];
+
+function extractVisualLines(root: HTMLElement): string[] {
+  const lines: string[] = [];
+  let current: string[] = [];
+
+  const flush = () => {
+    const joined = current.join(' ').replace(/\s+/g, ' ').trim();
+    if (joined && !ICON_LIGATURES.test(joined)) {
+      lines.push(joined);
+    }
+    current = [];
+  };
+
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const raw = (node.textContent ?? '').replace(/\u00a0/g, ' ');
+      const parts = raw.split(/\r?\n/);
+      parts.forEach((part, idx) => {
+        if (idx > 0) flush();
+        const clean = part.replace(/\s+/g, ' ').trim();
+        if (clean && !ICON_LIGATURES.test(clean)) current.push(clean);
+      });
+      return;
+    }
+    if (!(node instanceof HTMLElement)) return;
+    if (node.matches(IGNORED_UI_TEXT_SELECTOR)) return;
+    if (node.tagName === 'BR') {
+      flush();
+      return;
+    }
+    const style = getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden') return;
+
+    const isVerticalBlock =
+      style.display === 'block' ||
+      style.display === 'list-item' ||
+      style.display === 'table-row' ||
+      (style.display === 'flex' && style.flexDirection.startsWith('column')) ||
+      (style.display === 'grid' && node.children.length > 1);
+
+    if (isVerticalBlock) flush();
+    for (const child of Array.from(node.childNodes)) {
+      walk(child);
+    }
+    if (isVerticalBlock) flush();
+  };
+
+  walk(root);
+  flush();
+
+  const deduped: string[] = [];
+  for (const line of lines) {
+    if (deduped[deduped.length - 1] !== line) deduped.push(line);
+  }
+  return deduped;
+}
+
+function normModelKey(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\u00a0\-_/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function aliasGroupFor(key: string): string[] | undefined {
+  return MODEL_ALIAS_GROUPS.find((group) => group.includes(key));
+}
+
+function scoreModelMatch(requested: string, label: string, description = ''): number {
+  const req = normModelKey(requested);
+  const cand = normModelKey(label);
+  const desc = normModelKey(description);
+  if (!req || !cand) return 0;
+
+  if (req === cand) return 100;
+
+  const reqGroup = aliasGroupFor(req);
+  if (reqGroup && reqGroup.includes(cand)) return 95;
+
+  // Guard against confusing mini/nano/flash variants with base models
+  const variants = ['mini', 'nano', 'flash', 'pro', 'thinking', 'instant', 'ultra'];
+  let variantConflict = false;
+  for (const v of variants) {
+    const reqHas = new RegExp(`(?:^|\\s)${v}(?:$|\\s)`).test(req);
+    const candHas = new RegExp(`(?:^|\\s)${v}(?:$|\\s)`).test(cand);
+    if (reqHas !== candHas && (v === 'mini' || v === 'nano')) {
+      variantConflict = true;
+    }
+  }
+
+  const escaped = req.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const wordRe = new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`);
+  if (wordRe.test(cand)) {
+    return variantConflict ? 70 : 88;
+  }
+
+  if (reqGroup) {
+    for (const alias of reqGroup) {
+      const aEsc = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const isCjk = /[\u4e00-\u9fff]/.test(alias);
+      const matched = isCjk ? cand.includes(alias) : new RegExp(`(?:^|\\s)${aEsc}(?:$|\\s)`).test(cand);
+      if (matched) return variantConflict ? 65 : 80;
+    }
+  }
+
+  if (cand.includes(req) || (req.length >= 4 && req.includes(cand) && !GENERIC_BRAND_RE.test(cand))) {
+    return variantConflict ? 50 : 62;
+  }
+
+  if (desc) {
+    if (desc === req) return 84;
+    if (wordRe.test(desc)) return 78;
+    if (req.length >= 3 && desc.includes(req)) return 52;
+    if (reqGroup && reqGroup.some((a) => a.length >= 2 && desc.includes(a))) return 45;
+  }
+
+  return 0;
 }
 
 export function adapter(site: Site) {
@@ -341,6 +500,467 @@ export function adapter(site: Site) {
     const draft = editorText(editor);
     if (!draft) return 'empty';
     return normalizeText(draft) === normalizeText(text) ? 'same' : 'different';
+  }
+
+  async function clearEditor(editor: HTMLElement) {
+    focusAndPlaceCaret(editor, true);
+
+    if (editor instanceof HTMLTextAreaElement) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      setter.call(editor, '');
+      editor.dispatchEvent(
+        new InputEvent('input', {
+          bubbles: true,
+          composed: true,
+          data: null,
+          inputType: 'deleteContentBackward',
+        })
+      );
+      editor.dispatchEvent(new Event('change', { bubbles: true }));
+      return;
+    }
+
+    try {
+      document.execCommand('selectAll', false);
+      document.execCommand('delete', false);
+    } catch {
+      // ignore
+    }
+    editor.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        composed: true,
+        data: null,
+        inputType: 'deleteContentBackward',
+      })
+    );
+    await sleep(120);
+
+    if (editor.isConnected && editorText(editor) !== '') {
+      const isQuill = editor.classList.contains('ql-editor') || !!editor.closest('rich-textarea');
+      editor.innerHTML = isQuill ? '<p><br></p>' : '';
+      if (isQuill) editor.classList.add('ql-blank');
+      editor.dispatchEvent(
+        new InputEvent('input', {
+          bubbles: true,
+          composed: true,
+          data: null,
+          inputType: 'deleteContentBackward',
+        })
+      );
+      editor.dispatchEvent(new Event('change', { bubbles: true }));
+      await sleep(140);
+    }
+  }
+
+  function findModelTrigger(): HTMLElement | undefined {
+    const picker = site.modelPicker;
+    if (!picker) return undefined;
+
+    for (const sel of picker.triggers) {
+      const el = visible(sel);
+      if (el) return el;
+    }
+
+    for (const sel of picker.fallbackTriggers ?? []) {
+      const candidates = [...document.querySelectorAll<HTMLElement>(sel)].filter(
+        (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden'
+      );
+      for (const el of candidates) {
+        const text = extractVisualLines(el).join(' ');
+        const aria = el.getAttribute('aria-label') ?? '';
+        if (picker.triggerTextRegex.test(text) || picker.triggerTextRegex.test(aria)) {
+          return el;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  function currentModel(): string | undefined {
+    const trigger = findModelTrigger();
+    if (!trigger) return undefined;
+    const lines = extractVisualLines(trigger);
+    const label = lines.join(' ').replace(/\s+/g, ' ').trim();
+    if (!label) return undefined;
+    return label.slice(0, 100);
+  }
+
+  function findOpenMenus(trigger?: HTMLElement): HTMLElement[] {
+    const picker = site.modelPicker;
+    if (!picker) return [];
+    const results: HTMLElement[] = [];
+
+    const controlledId = trigger?.getAttribute('aria-controls');
+    if (controlledId) {
+      const controlled = document.getElementById(controlledId);
+      if (
+        controlled &&
+        controlled.getClientRects().length > 0 &&
+        getComputedStyle(controlled).visibility !== 'hidden'
+      ) {
+        results.push(controlled);
+      }
+    }
+
+    for (const el of document.querySelectorAll<HTMLElement>(picker.menu)) {
+      if (
+        el.getClientRects().length > 0 &&
+        getComputedStyle(el).visibility !== 'hidden' &&
+        !results.includes(el)
+      ) {
+        results.push(el);
+      }
+    }
+    return results;
+  }
+
+  interface ParsedMenuItem {
+    el: HTMLElement;
+    label: string;
+    description?: string;
+    isSubMenu: boolean;
+    isThinkingMenu: boolean;
+    checked: boolean;
+  }
+
+  function isItemChecked(el: HTMLElement): boolean {
+    if (
+      el.getAttribute('aria-checked') === 'true' ||
+      el.getAttribute('aria-selected') === 'true' ||
+      el.getAttribute('data-state') === 'checked' ||
+      el.classList.contains('selected') ||
+      el.classList.contains('is-selected')
+    ) {
+      return true;
+    }
+    const text = el.textContent ?? '';
+    return /\b(check|check_circle|done)\b/i.test(text);
+  }
+
+  function readMenuItems(menus: HTMLElement[]): ParsedMenuItem[] {
+    const picker = site.modelPicker;
+    if (!picker) return [];
+    const seenEl = new Set<HTMLElement>();
+    const items: ParsedMenuItem[] = [];
+
+    for (const menu of menus) {
+      for (const el of menu.querySelectorAll<HTMLElement>(picker.item)) {
+        if (seenEl.has(el)) continue;
+        if (el.getClientRects().length === 0 || getComputedStyle(el).visibility === 'hidden') {
+          continue;
+        }
+        if (el.matches(':disabled,[aria-disabled="true"]')) continue;
+        seenEl.add(el);
+
+        const rawLines = extractVisualLines(el);
+        const filtered =
+          rawLines.length > 1 ? rawLines.filter((l) => !BADGE_ONLY_RE.test(l)) : rawLines;
+        const lines = filtered.length ? filtered : rawLines;
+        if (!lines.length) continue;
+        const label = lines[0].slice(0, 100);
+        const description =
+          lines.length > 1 ? lines.slice(1).join(' · ').slice(0, 160) : undefined;
+
+        const isThinkingMenu = !!(picker.thinkingTrigger && picker.thinkingTrigger.test(label));
+        const isSubMenu =
+          !isThinkingMenu &&
+          !!(
+            picker.subMenuTriggers &&
+            (picker.subMenuTriggers.test(label) || el.getAttribute('aria-haspopup') === 'menu')
+          );
+
+        if (!isSubMenu && !isThinkingMenu && SKIP_MODEL_ITEM_RE.test(label)) continue;
+        items.push({
+          el,
+          label,
+          description,
+          isSubMenu,
+          isThinkingMenu,
+          checked: isItemChecked(el),
+        });
+      }
+    }
+    return items;
+  }
+
+  async function closeModelMenu(trigger?: HTMLElement) {
+    const sendEsc = () => {
+      const target = (document.activeElement as HTMLElement | null) ?? document.body;
+      target.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          code: 'Escape',
+          keyCode: 27,
+          which: 27,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          code: 'Escape',
+          keyCode: 27,
+          which: 27,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    };
+
+    sendEsc();
+    await sleep(120);
+    if (findOpenMenus(trigger).length) {
+      sendEsc();
+      await sleep(120);
+    }
+    if (findOpenMenus(trigger).length && trigger?.getAttribute('aria-expanded') === 'true') {
+      triggerRealClick(trigger);
+      await sleep(120);
+    }
+  }
+
+  async function openModelMenu(trigger: HTMLElement): Promise<ParsedMenuItem[]> {
+    let menus = findOpenMenus(trigger);
+    let items = readMenuItems(menus);
+    if (!items.length) {
+      triggerRealClick(trigger);
+      for (const end = Date.now() + 2200; Date.now() < end; await sleep(120)) {
+        menus = findOpenMenus(trigger);
+        items = readMenuItems(menus);
+        if (items.length) break;
+      }
+    }
+    return items;
+  }
+
+  async function expandSubMenus(
+    trigger: HTMLElement,
+    initialItems: ParsedMenuItem[]
+  ): Promise<ParsedMenuItem[]> {
+    const subTriggers = initialItems.filter((item) => item.isSubMenu);
+    if (!subTriggers.length) return initialItems;
+
+    const merged = [...initialItems];
+    const seenLabels = new Set(merged.map((m) => normModelKey(m.label)));
+
+    for (const sub of subTriggers) {
+      for (const type of ['pointerenter', 'mouseenter', 'pointermove'] as const) {
+        sub.el.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true, view: window }));
+      }
+      triggerRealClick(sub.el);
+      await sleep(320);
+      const latest = readMenuItems(findOpenMenus(trigger));
+      for (const cand of latest) {
+        if (cand.isSubMenu || cand.isThinkingMenu) continue;
+        const key = normModelKey(cand.label);
+        if (!seenLabels.has(key)) {
+          seenLabels.add(key);
+          merged.push(cand);
+        }
+      }
+    }
+    return merged;
+  }
+
+  async function openThinkingSubMenu(
+    trigger: HTMLElement,
+    baseItems: ParsedMenuItem[]
+  ): Promise<ParsedMenuItem[]> {
+    const thinkingRow = baseItems.find((i) => i.isThinkingMenu);
+    if (!thinkingRow) return [];
+
+    const existingEls = new Set(baseItems.map((i) => i.el));
+    for (const type of ['pointerenter', 'mouseenter', 'pointermove'] as const) {
+      thinkingRow.el.dispatchEvent(
+        new MouseEvent(type, { bubbles: true, composed: true, view: window })
+      );
+    }
+    await sleep(220);
+
+    let subItems = readMenuItems(findOpenMenus(trigger)).filter(
+      (i) => !existingEls.has(i.el) && !i.isThinkingMenu && !i.isSubMenu
+    );
+    if (!subItems.length) {
+      triggerRealClick(thinkingRow.el);
+      for (const end = Date.now() + 1400; Date.now() < end; await sleep(120)) {
+        subItems = readMenuItems(findOpenMenus(trigger)).filter(
+          (i) => !existingEls.has(i.el) && !i.isThinkingMenu && !i.isSubMenu
+        );
+        if (subItems.length) break;
+      }
+    }
+    return subItems;
+  }
+
+  function detectThinkingFromTrigger(label?: string): string | undefined {
+    if (!label) return undefined;
+    const m = label.match(/(?:^|\s)(低|中|高|low|medium|high|light|standard|extended|heavy)$/i);
+    return m?.[1];
+  }
+
+  async function listModels(): Promise<{
+    current?: string;
+    currentThinkingLevel?: string;
+    models: ModelOption[];
+    thinkingLevels?: ModelOption[];
+  }> {
+    const trigger = findModelTrigger();
+    const active = currentModel();
+    if (!trigger) {
+      return {
+        current: active,
+        currentThinkingLevel: detectThinkingFromTrigger(active),
+        models: active ? [{ id: active, label: active }] : [],
+      };
+    }
+
+    const models: ModelOption[] = [];
+    let thinkingLevels: ModelOption[] | undefined;
+    let currentThinkingLevel = detectThinkingFromTrigger(active);
+    const seen = new Set<string>();
+    try {
+      const topItems = await openModelMenu(trigger);
+      const allItems = await expandSubMenus(trigger, topItems);
+      for (const item of allItems) {
+        if (item.isSubMenu || item.isThinkingMenu) continue;
+        const key = normModelKey(item.label);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        models.push({
+          id: item.label,
+          label: item.label,
+          description: item.description,
+        });
+      }
+
+      const levelItems = await openThinkingSubMenu(trigger, allItems);
+      if (levelItems.length) {
+        const seenLvl = new Set<string>();
+        thinkingLevels = [];
+        for (const lvl of levelItems) {
+          const k = normModelKey(lvl.label);
+          if (!k || seenLvl.has(k)) continue;
+          seenLvl.add(k);
+          thinkingLevels.push({
+            id: lvl.label,
+            label: lvl.label,
+            description: lvl.description,
+          });
+          if (lvl.checked) currentThinkingLevel = lvl.label;
+        }
+      }
+    } finally {
+      await closeModelMenu(trigger);
+    }
+
+    return { current: active, currentThinkingLevel, models, thinkingLevels };
+  }
+
+  async function selectModel(requested?: string, requestedThinking?: string): Promise<string> {
+    const wanted = requested?.trim() ?? '';
+    const wantedThinking = requestedThinking?.trim() ?? '';
+    if (!wanted && !wantedThinking) return currentModel() ?? '';
+
+    const active = currentModel();
+    const modelAlreadyActive = !wanted || (!!active && scoreModelMatch(wanted, active) >= 85);
+    const activeThinking = detectThinkingFromTrigger(active);
+    const thinkingAlreadyActive =
+      !wantedThinking ||
+      (!!activeThinking && scoreModelMatch(wantedThinking, activeThinking) >= 90);
+
+    if (modelAlreadyActive && thinkingAlreadyActive) {
+      return active ?? [wanted, wantedThinking].filter(Boolean).join(' ');
+    }
+
+    const trigger = await until(
+      () => findModelTrigger(),
+      `未在网页中找到模型切换按钮，无法切换到「${wanted || wantedThinking}」`,
+      5000
+    );
+
+    const pickBest = (items: ParsedMenuItem[], query: string) => {
+      let best: ParsedMenuItem | undefined;
+      let bestScore = 0;
+      for (const item of items) {
+        if (item.isSubMenu || item.isThinkingMenu) continue;
+        const s = scoreModelMatch(query, item.label, item.description);
+        if (s > bestScore) {
+          bestScore = s;
+          best = item;
+        }
+      }
+      return bestScore >= 40 ? best : undefined;
+    };
+
+    let chosenModelLabel = '';
+    if (wanted && !modelAlreadyActive) {
+      let items = await openModelMenu(trigger);
+      let target = pickBest(items, wanted);
+
+      if (!target) {
+        items = await expandSubMenus(trigger, items);
+        target = pickBest(items, wanted);
+      }
+
+      if (!target) {
+        const available = items
+          .filter((i) => !i.isSubMenu && !i.isThinkingMenu)
+          .map((i) => i.label)
+          .slice(0, 6);
+        await closeModelMenu(trigger);
+        throw Error(
+          available.length
+            ? `网页模型菜单中未找到「${wanted}」（当前可选：${available.join(' / ')}），请点击模型选择器的「从网页同步」刷新`
+            : `未能打开网页模型菜单以切换到「${wanted}」`
+        );
+      }
+
+      chosenModelLabel = target.label;
+      if (!target.checked) {
+        triggerRealClick(target.el);
+        await sleep(320);
+        for (const end = Date.now() + 1200; Date.now() < end; await sleep(120)) {
+          if (!findOpenMenus(trigger).length) break;
+        }
+      }
+      if (findOpenMenus(trigger).length && !wantedThinking) {
+        await closeModelMenu(trigger);
+      }
+      await sleep(160);
+    }
+
+    let chosenThinkingLabel = '';
+    if (wantedThinking) {
+      const nowThinking = detectThinkingFromTrigger(currentModel());
+      if (!nowThinking || scoreModelMatch(wantedThinking, nowThinking) < 90) {
+        const items = await openModelMenu(trigger);
+        const levelItems = await openThinkingSubMenu(trigger, items);
+        if (levelItems.length) {
+          const targetLvl = pickBest(levelItems, wantedThinking);
+          if (targetLvl) {
+            chosenThinkingLabel = targetLvl.label;
+            if (!targetLvl.checked) {
+              triggerRealClick(targetLvl.el);
+              await sleep(280);
+            }
+          }
+        }
+        if (findOpenMenus(trigger).length) {
+          await closeModelMenu(trigger);
+        }
+        await sleep(160);
+      } else {
+        chosenThinkingLabel = nowThinking;
+      }
+    }
+
+    const updated = currentModel();
+    if (updated && !GENERIC_BRAND_RE.test(updated)) return updated;
+    return [chosenModelLabel || wanted, chosenThinkingLabel || wantedThinking]
+      .filter(Boolean)
+      .join(' ');
   }
 
   async function insertTextIntoEditor(editor: HTMLElement, text: string) {
@@ -430,7 +1050,15 @@ export function adapter(site: Site) {
     const editor = await until(() => visible(site.editor), '找不到输入框');
     const initialDraft = draftState(text);
     if (initialDraft === 'different') {
-      throw Error('网页有其他草稿，已保留。请先处理该草稿或打开空白新对话');
+      if (site.clearDraftOnConflict) {
+        await clearEditor(editor);
+        const freshEditor = visible(site.editor) ?? editor;
+        if (editorText(freshEditor) !== '') {
+          throw Error('未能清空网页已有草稿，请检查网页输入框后重试');
+        }
+      } else {
+        throw Error('网页有其他草稿，已保留。请先处理该草稿或打开空白新对话');
+      }
     }
 
     if (markdownAttachment) {
@@ -455,7 +1083,8 @@ export function adapter(site: Site) {
     }
 
     if (draftState(text) === 'empty') {
-      await insertTextIntoEditor(editor, text);
+      const activeEditor = visible(site.editor) ?? editor;
+      await insertTextIntoEditor(activeEditor, text);
     }
 
     const send = await until(
@@ -842,5 +1471,8 @@ export function adapter(site: Site) {
     observeAssistantResponse,
     recapture,
     remoteId,
+    currentModel,
+    listModels,
+    selectModel,
   };
 }

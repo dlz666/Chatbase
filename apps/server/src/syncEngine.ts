@@ -83,6 +83,8 @@ export function migration(history: string, question: string) {
 const request = z.object({
   ...thread,
   provider: z.enum(['chatgpt-web', 'gemini-web', 'claude-web']),
+  model: z.string().trim().min(1).max(120).optional(),
+  thinkingLevel: z.string().trim().min(1).max(60).optional(),
   content: id,
   temporary: z.boolean().optional(),
   side: z.boolean().optional(),
@@ -90,12 +92,12 @@ const request = z.object({
 });
 type Request = z.infer<typeof request>;
 export function plan(input: Request): Dispatch {
-  const { threadId, provider, content } = input;
+  const { threadId, provider, model, thinkingLevel, content } = input;
   const { strategy, diff, remoteId } = binding(threadId, provider);
   const last = db.get<{ provider: string }>(sql`SELECT provider FROM messages
     WHERE thread_id=${threadId} AND role='assistant' ORDER BY sort_order DESC LIMIT 1`);
   if (last?.provider === provider && remoteId && strategy !== 'clean_reseed') {
-    if (strategy === 'clean') return { provider, remoteId, text: content };
+    if (strategy === 'clean') return { provider, model, thinkingLevel, remoteId, text: content };
     if (diff) {
       const { beforeSnippet, afterSnippet } = JSON.parse(diff);
       const text =
@@ -105,11 +107,13 @@ export function plan(input: Request): Dispatch {
         afterSnippet +
         '”，接下来请以此为准继续讨论。\n\n' +
         content;
-      return { provider, remoteId, text };
+      return { provider, model, thinkingLevel, remoteId, text };
     }
   }
   return {
     provider,
+    model,
+    thinkingLevel,
     temporary: provider === 'chatgpt-web' && !!input.temporary,
     ...migration(context(threadId), content),
   };
@@ -185,7 +189,8 @@ export async function recapture(data: unknown) {
 
 export async function send(data: unknown, notify: (event: object) => void) {
   const input = request.parse(data);
-  const { threadId, provider, content, quote, side = false } = input;
+  const { threadId, provider, model, thinkingLevel, content, quote, side = false } = input;
+  const fallbackModel = [model, thinkingLevel].filter(Boolean).join(' ') || undefined;
   const key = threadId + (side ? '/side' : '/main');
   if (pending.has(key)) throw Error('正在等待上一条回复');
   pending.add(key);
@@ -212,6 +217,8 @@ export async function send(data: unknown, notify: (event: object) => void) {
       const reply = await dispatch(
         {
           provider,
+          model,
+          thinkingLevel,
           temporary: provider === 'chatgpt-web',
           ...migration(history, quoted(content, quote)),
         },
@@ -223,6 +230,7 @@ export async function send(data: unknown, notify: (event: object) => void) {
         addSide(threadId, {
           role: 'assistant',
           provider,
+          model: reply.model ?? fallbackModel,
           content: reply.content || reply.widget!.heading,
         });
       });
@@ -234,6 +242,7 @@ export async function send(data: unknown, notify: (event: object) => void) {
         const messageId = addMessage(threadId, {
           role: 'assistant',
           provider,
+          model: reply.model ?? fallbackModel,
           rawContent: reply.content,
           visualWidget: reply.widget,
         });
@@ -254,16 +263,45 @@ export async function send(data: unknown, notify: (event: object) => void) {
 }
 
 export async function compare(data: unknown) {
-  const { threadId, content, temporary } = request.omit({ provider: true }).parse(data);
+  const {
+    threadId,
+    content,
+    temporary,
+    chatgptModel,
+    geminiModel,
+    chatgptThinkingLevel,
+    geminiThinkingLevel,
+  } = request
+    .omit({ provider: true, model: true, thinkingLevel: true })
+    .extend({
+      chatgptModel: z.string().trim().min(1).max(120).optional(),
+      geminiModel: z.string().trim().min(1).max(120).optional(),
+      chatgptThinkingLevel: z.string().trim().min(1).max(60).optional(),
+      geminiThinkingLevel: z.string().trim().min(1).max(60).optional(),
+    })
+    .parse(data);
   binding(threadId, 'chatgpt-web');
   const payload = migration(context(threadId), content);
   const [a, b] = await Promise.all([
-    dispatch({ provider: 'chatgpt-web', temporary, ...payload }),
-    dispatch({ provider: 'gemini-web', ...payload }),
+    dispatch({
+      provider: 'chatgpt-web',
+      model: chatgptModel,
+      thinkingLevel: chatgptThinkingLevel,
+      temporary,
+      ...payload,
+    }),
+    dispatch({
+      provider: 'gemini-web',
+      model: geminiModel,
+      thinkingLevel: geminiThinkingLevel,
+      ...payload,
+    }),
   ]);
   return {
     prompt: content,
     chatgptReply: a.content || a.widget!.heading,
     geminiReply: b.content || b.widget!.heading,
+    chatgptModel: a.model ?? ([chatgptModel, chatgptThinkingLevel].filter(Boolean).join(' ') || undefined),
+    geminiModel: b.model ?? ([geminiModel, geminiThinkingLevel].filter(Boolean).join(' ') || undefined),
   };
 }

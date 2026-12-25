@@ -20,6 +20,7 @@ export interface SideChatTurn {
   id: string;
   role: 'user' | 'assistant';
   provider?: AIProviderId;
+  model?: string;
   content: string;
   quote?: { messageId: string; text: string };
   timestamp?: string;
@@ -36,6 +37,7 @@ export interface MessageNode {
   id: string;
   role: 'user' | 'assistant';
   provider?: AIProviderId;
+  model?: string;
   rawContent: string;
   editedContent: string | null;
   editSummary?: string;

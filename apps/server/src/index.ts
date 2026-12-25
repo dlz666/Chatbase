@@ -1,7 +1,8 @@
 import { send, compare, recapture } from './syncEngine.ts';
-import { attach, bridgeStatus, extensionOrigin } from './bridge.ts';
+import { attach, bridgeStatus, extensionOrigin, listModels } from './bridge.ts';
 import { createServer } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
+import { z } from 'zod';
 import { db } from './db.ts';
 import { action, reads } from './actions.ts';
 
@@ -49,6 +50,12 @@ export const server = createServer(async (req, res) => {
     }
     const input = JSON.parse(body);
     if (name === 'compare') return res.end(JSON.stringify(await compare(input)));
+    if (name === 'models') {
+      const { provider } = z
+        .object({ provider: z.enum(['chatgpt-web', 'gemini-web', 'claude-web']) })
+        .parse(input);
+      return res.end(JSON.stringify(await listModels(provider)));
+    }
     const result =
       name === 'send'
         ? await send(input, broadcast)

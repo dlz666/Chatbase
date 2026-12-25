@@ -225,6 +225,7 @@ export function action(name: string, data: unknown): unknown {
           addMessage(target, {
             role: m.role,
             provider: m.provider,
+            model: m.model,
             rawContent: m.quote ? '「' + m.quote.text + '」\n' + m.content : m.content,
           });
         reseed(target);
@@ -234,18 +235,19 @@ export function action(name: string, data: unknown): unknown {
       return { id: target };
     }
     case 'adopt': {
-      const { threadId, prompt, chosenContent, provider } = z
+      const { threadId, prompt, chosenContent, provider, model } = z
         .object({
           ...thread,
           prompt: id,
           chosenContent: id,
           provider: z.enum(['chatgpt-web', 'gemini-web', 'merged']),
+          model: z.string().max(120).optional(),
         })
         .parse(data);
       requireThread(threadId);
       if (isBusy(threadId, false)) throw Error('请等待当前回复完成');
       addMessage(threadId, { role: 'user', rawContent: prompt });
-      addMessage(threadId, { role: 'assistant', rawContent: chosenContent, provider });
+      addMessage(threadId, { role: 'assistant', rawContent: chosenContent, provider, model });
       reseed(threadId);
       return { id: threadId };
     }

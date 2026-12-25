@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { WebSocket } from 'ws';
 import { z } from 'zod';
-import type { Dispatch, Answer } from '../../../shared/bridge.ts';
+import type { Dispatch, Answer, ModelListResult, Provider } from '../../../shared/bridge.ts';
 
 export const extensionOrigin = 'chrome-extension://mcodlagmiicfeelikikmpbdindimnhhl';
 const getExpectedVersion = (): string => {
@@ -16,6 +16,7 @@ const getExpectedVersion = (): string => {
 const answer = z
   .object({
     content: z.string(),
+    model: z.string().max(120).optional(),
     figures: z
       .array(
         z
@@ -66,6 +67,20 @@ const answer = z
   })
   .refine((a) => a.content.trim() || a.widget);
 
+const modelOptionSchema = z.object({
+  id: z.string().min(1).max(120),
+  label: z.string().min(1).max(120),
+  description: z.string().max(240).optional(),
+});
+
+const modelListSchema = z.object({
+  provider: z.enum(['chatgpt-web', 'gemini-web', 'claude-web']),
+  current: z.string().max(120).optional(),
+  currentThinkingLevel: z.string().max(60).optional(),
+  models: z.array(modelOptionSchema).max(64),
+  thinkingLevels: z.array(modelOptionSchema).max(16).optional(),
+});
+
 let socket: WebSocket | undefined;
 let version = '';
 const pending = new Map<
@@ -75,6 +90,7 @@ const pending = new Map<
     finish: (result?: Answer, error?: string) => void;
   }
 >();
+const pendingModels = new Map<string, (result?: ModelListResult, error?: string) => void>();
 export function bridgeStatus() {
   return { type: 'BRIDGE', online: socket?.readyState === WebSocket.OPEN, version };
 }
@@ -89,6 +105,7 @@ export function attach(client: WebSocket, notify: () => void) {
     socket = undefined;
     version = '';
     for (const job of pending.values()) job.finish(undefined, '网页桥接连接中断');
+    for (const finish of pendingModels.values()) finish(undefined, '网页桥接连接中断');
     notify();
   });
   client.on('message', (data) => {
@@ -106,6 +123,23 @@ export function attach(client: WebSocket, notify: () => void) {
       return;
     }
     if (event?.type === 'PING') return client.send('{"type":"PONG"}');
+    const modelJob = pendingModels.get(event?.id);
+    if (modelJob) {
+      if (event.type === 'MODELS') {
+        const parsed = modelListSchema.safeParse(event);
+        if (parsed.success) modelJob(parsed.data);
+        else modelJob(undefined, '读取网页模型列表格式无效');
+      } else if (event.type === 'ERROR') {
+        const error =
+          event.error === 'CAPTCHA_REQUIRED'
+            ? '请在网页标签中完成人机验证后重试'
+            : event.error === 'LOGIN_REQUIRED'
+              ? '请在网页标签中登录后重试'
+              : String(event.error || '无法读取网页模型列表');
+        modelJob(undefined, error);
+      }
+      return;
+    }
     const job = pending.get(event?.id);
     if (!job) return;
     if (event.type === 'SUBMITTED') job.delta('');
@@ -147,5 +181,25 @@ export function dispatch(
     }
     pending.set(id, { delta, finish });
     socket!.send(JSON.stringify({ type: 'DISPATCH', id, ...payload }));
+  });
+}
+
+export function listModels(provider: Provider) {
+  if (!bridgeStatus().online) throw Error('网页桥接未连接，请加载 Chatbase 扩展');
+  if (!version)
+    throw Error(
+      `扩展已升级至 v${getExpectedVersion()}，请先在 chrome://extensions（或 edge://extensions）页面点击 Chatbase Web Bridge 的刷新按钮 ⟳`
+    );
+  const id = crypto.randomUUID();
+  return new Promise<ModelListResult>((resolve, reject) => {
+    const timer = setTimeout(() => finish(undefined, '读取网页模型列表超时'), 25000);
+    function finish(result?: ModelListResult, error?: string) {
+      clearTimeout(timer);
+      pendingModels.delete(id);
+      if (result) resolve(result);
+      else reject(Error(error));
+    }
+    pendingModels.set(id, finish);
+    socket!.send(JSON.stringify({ type: 'LIST_MODELS', id, provider }));
   });
 }

@@ -22,6 +22,13 @@ import {
 import { ProviderGlyph } from './Icons';
 import { MessageBody } from './InlineFigure';
 import { MathMarkdown } from './MathMarkdown';
+import {
+  ModelSelector,
+  SelectedModelsMap,
+  SelectedThinkingLevelsMap,
+  SyncedModelsMap,
+  WebProviderId,
+} from './ModelSelector';
 import { VisualWidgetCard } from './VisualWidgets';
 
 interface SelectionMenuState {
@@ -35,13 +42,31 @@ interface DualArenaComparison {
   prompt: string;
   chatgptReply: string;
   geminiReply: string;
+  chatgptModel?: string;
+  geminiModel?: string;
 }
 
 interface ConversationViewProps {
-  stream?:import('../api').Stream;
+  stream?: import('../api').Stream;
+  selectedModels: SelectedModelsMap;
+  selectedThinkingLevels: SelectedThinkingLevelsMap;
+  syncedModels: SyncedModelsMap;
+  syncingModelProvider: WebProviderId | null;
+  modelSyncErrors: Partial<Record<WebProviderId, string>>;
+  onSelectModel: (provider: WebProviderId, model?: string) => void;
+  onSelectThinkingLevel: (provider: WebProviderId, level?: string) => void;
+  onSyncModels: (provider: WebProviderId) => Promise<void>;
   onRecapture: (messageId: string) => Promise<unknown>;
-  onCompare:(content:string)=>Promise<DualArenaComparison|undefined>;
-  failedDraft?:string;
+  onCompare: (
+    content: string,
+    models?: {
+      chatgptModel?: string;
+      geminiModel?: string;
+      chatgptThinkingLevel?: string;
+      geminiThinkingLevel?: string;
+    }
+  ) => Promise<DualArenaComparison | undefined>;
+  failedDraft?: string;
   thread: ConversationThread;
   pinnedWidgetId: string | null;
   onTogglePinWidget: (widgetId: string, messageId: string) => void;
@@ -56,16 +81,31 @@ interface ConversationViewProps {
   onSendMessage: (params: {
     content: string;
     provider: AIProviderId;
+    model?: string;
+    thinkingLevel?: string;
   }) => Promise<unknown>;
   onAdoptArenaReply: (params: {
     prompt: string;
     chosenContent: string;
     provider: AIProviderId;
+    model?: string;
   }) => Promise<unknown>;
 }
 
 export function ConversationView({
-  thread, stream, onCompare, onRecapture, failedDraft,
+  thread,
+  stream,
+  selectedModels,
+  selectedThinkingLevels,
+  syncedModels,
+  syncingModelProvider,
+  modelSyncErrors,
+  onSelectModel,
+  onSelectThinkingLevel,
+  onSyncModels,
+  onCompare,
+  onRecapture,
+  failedDraft,
   pinnedWidgetId,
   onTogglePinWidget,
   onSaveMessageEdit,
@@ -78,9 +118,9 @@ export function ConversationView({
   const [refreshing, setRefreshing] = useState(false);
   const [refreshed, setRefreshed] = useState('');
   const [composerText, setComposerText] = useState('');
-  const previous = [...thread.messages].reverse().find(m=>m.role==='assistant')?.provider;
-  const [targetProvider,setTargetProvider]=useState<AIProviderId|'dual'>(
-    previous && previous!=='merged' ? previous : 'chatgpt-web'
+  const previous = [...thread.messages].reverse().find((m) => m.role === 'assistant')?.provider;
+  const [targetProvider, setTargetProvider] = useState<WebProviderId | 'dual'>(
+    previous && previous !== 'merged' ? previous : 'chatgpt-web'
   );
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
@@ -156,11 +196,23 @@ export function ConversationView({
 
     setSending(true);
     if (targetProvider === 'dual') {
-      const result = await onCompare(trimmed);
+      const result = await onCompare(trimmed, {
+        chatgptModel: selectedModels['chatgpt-web'],
+        geminiModel: selectedModels['gemini-web'],
+        chatgptThinkingLevel: selectedThinkingLevels['chatgpt-web'],
+        geminiThinkingLevel: selectedThinkingLevels['gemini-web'],
+      });
       if (result) setArenaCompare(result);
-      else setComposerText(text=>text || trimmed);
-    } else if (!await onSendMessage({content:trimmed,provider:targetProvider})) {
-      setComposerText(text=>text || trimmed);
+      else setComposerText((text) => text || trimmed);
+    } else if (
+      !(await onSendMessage({
+        content: trimmed,
+        provider: targetProvider,
+        model: selectedModels[targetProvider],
+        thinkingLevel: selectedThinkingLevels[targetProvider],
+      }))
+    ) {
+      setComposerText((text) => text || trimmed);
     }
     setSending(false);
     requestAnimationFrame(()=>scrollEndRef.current?.scrollIntoView({behavior:'smooth'}));
@@ -221,6 +273,8 @@ export function ConversationView({
               onSendMessage({
                 content: `请对上文中的「${selectionMenu.selectedText}」做严谨数学核验并补充适用条件。`,
                 provider: 'gemini-web',
+                model: selectedModels['gemini-web'],
+                thinkingLevel: selectedThinkingLevels['gemini-web'],
               });
               window.getSelection()?.removeAllRanges();
               setSelectionMenu(null);
@@ -375,6 +429,11 @@ export function ConversationView({
                     <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
                       <ProviderGlyph provider={provider} className="w-3.5 h-3.5" />
                       {PROVIDER_META[provider].label}
+                      {msg.model && (
+                        <span className="text-[12px] font-normal text-[var(--text-muted)]">
+                          · {msg.model}
+                        </span>
+                      )}
                     </span>
 
                     {isEdited && (
@@ -589,17 +648,26 @@ export function ConversationView({
                       <div className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
                         <ProviderGlyph provider="chatgpt-web" />
                         ChatGPT Web
+                        {arenaCompare.chatgptModel && (
+                          <span className="text-[11.5px] font-normal text-[var(--text-muted)]">
+                            · {arenaCompare.chatgptModel}
+                          </span>
+                        )}
                       </div>
                       <MathMarkdown content={arenaCompare.chatgptReply} />
                     </div>
                     <button
                       type="button"
                       onClick={async () => {
-                        if (await onAdoptArenaReply({
-                          prompt: arenaCompare.prompt,
-                          chosenContent: arenaCompare.chatgptReply,
-                          provider: 'chatgpt-web',
-                        })) setArenaCompare(null);
+                        if (
+                          await onAdoptArenaReply({
+                            prompt: arenaCompare.prompt,
+                            chosenContent: arenaCompare.chatgptReply,
+                            provider: 'chatgpt-web',
+                            model: arenaCompare.chatgptModel,
+                          })
+                        )
+                          setArenaCompare(null);
                       }}
                       className="w-full py-1.5 rounded-lg bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[12.5px] font-medium text-[var(--text-primary)] transition-colors cursor-pointer"
                     >
@@ -612,17 +680,26 @@ export function ConversationView({
                       <div className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
                         <ProviderGlyph provider="gemini-web" />
                         Gemini Web
+                        {arenaCompare.geminiModel && (
+                          <span className="text-[11.5px] font-normal text-[var(--text-muted)]">
+                            · {arenaCompare.geminiModel}
+                          </span>
+                        )}
                       </div>
                       <MathMarkdown content={arenaCompare.geminiReply} />
                     </div>
                     <button
                       type="button"
                       onClick={async () => {
-                        if (await onAdoptArenaReply({
-                          prompt: arenaCompare.prompt,
-                          chosenContent: arenaCompare.geminiReply,
-                          provider: 'gemini-web',
-                        })) setArenaCompare(null);
+                        if (
+                          await onAdoptArenaReply({
+                            prompt: arenaCompare.prompt,
+                            chosenContent: arenaCompare.geminiReply,
+                            provider: 'gemini-web',
+                            model: arenaCompare.geminiModel,
+                          })
+                        )
+                          setArenaCompare(null);
                       }}
                       className="w-full py-1.5 rounded-lg bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[12.5px] font-medium text-[var(--text-primary)] transition-colors cursor-pointer"
                     >
@@ -662,12 +739,14 @@ export function ConversationView({
         <div className="max-w-[768px] mx-auto pointer-events-auto">
           <form
             onSubmit={handleSend}
-            className="rounded-3xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] focus-within:border-[var(--border-strong)] shadow-xl overflow-hidden transition-colors"
+            className="rounded-3xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] focus-within:border-[var(--border-strong)] shadow-xl transition-colors"
           >
-            {thread.syncStrategy!=='clean' && thread.messages.length>0 && (
-              <div className="px-4 py-1.5 bg-white/[0.025] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[12px] text-[var(--text-muted)]">
+            {thread.syncStrategy !== 'clean' && thread.messages.length > 0 && (
+              <div className="px-4 py-1.5 rounded-t-3xl bg-white/[0.025] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[12px] text-[var(--text-muted)]">
                 <span>
-                  {thread.syncStrategy==='implicit_patch' ? '下次提问将同步上一条回复的修订' : '下次提问将使用当前保留的上下文新建网页会话'}
+                  {thread.syncStrategy === 'implicit_patch'
+                    ? '下次提问将同步上一条回复的修订'
+                    : '下次提问将使用当前保留的上下文新建网页会话'}
                 </span>
                 <span className="font-mono-code text-[11.5px] opacity-80 shrink-0">
                   {thread.remoteSessionLabel ?? '网页桥接'}
@@ -690,14 +769,14 @@ export function ConversationView({
                 className="w-full max-h-36 resize-none bg-transparent px-2 py-1 text-[15.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
               />
 
-              <div className="pt-2 px-1 flex items-center justify-between gap-2">
+              <div className="pt-2 px-1 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1">
                   {(
                     [
                       { id: 'chatgpt-web', label: 'ChatGPT' },
                       { id: 'gemini-web', label: 'Gemini' },
                       { id: 'claude-web', label: 'Claude' },
-                    ] as { id: AIProviderId; label: string }[]
+                    ] as { id: WebProviderId; label: string }[]
                   ).map((item) => {
                     const active = targetProvider === item.id;
                     return (
@@ -731,14 +810,63 @@ export function ConversationView({
                   </button>
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={!composerText.trim() || sending || !!stream}
-                  className="w-8 h-8 rounded-full bg-[var(--text-primary)] text-[var(--bg-canvas)] disabled:opacity-30 flex items-center justify-center transition-opacity shrink-0 cursor-pointer"
-                  title="发送"
-                >
-                  <ArrowUp className="w-4 h-4 stroke-[2.2]" />
-                </button>
+                {/* Right-aligned Model Picker Pill directly beside Send button */}
+                <div className="flex items-center gap-2 ml-auto shrink-0">
+                  {targetProvider === 'dual' ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <ModelSelector
+                        provider="chatgpt-web"
+                        prefix="GPT"
+                        compact
+                        align="right"
+                        value={selectedModels['chatgpt-web']}
+                        thinkingLevel={selectedThinkingLevels['chatgpt-web']}
+                        synced={syncedModels['chatgpt-web']}
+                        syncing={syncingModelProvider === 'chatgpt-web'}
+                        syncError={modelSyncErrors['chatgpt-web']}
+                        onChange={(m) => onSelectModel('chatgpt-web', m)}
+                        onChangeThinkingLevel={(l) => onSelectThinkingLevel('chatgpt-web', l)}
+                        onSync={onSyncModels}
+                      />
+                      <ModelSelector
+                        provider="gemini-web"
+                        prefix="Gemini"
+                        compact
+                        align="right"
+                        value={selectedModels['gemini-web']}
+                        thinkingLevel={selectedThinkingLevels['gemini-web']}
+                        synced={syncedModels['gemini-web']}
+                        syncing={syncingModelProvider === 'gemini-web'}
+                        syncError={modelSyncErrors['gemini-web']}
+                        onChange={(m) => onSelectModel('gemini-web', m)}
+                        onChangeThinkingLevel={(l) => onSelectThinkingLevel('gemini-web', l)}
+                        onSync={onSyncModels}
+                      />
+                    </div>
+                  ) : (
+                    <ModelSelector
+                      provider={targetProvider}
+                      align="right"
+                      value={selectedModels[targetProvider]}
+                      thinkingLevel={selectedThinkingLevels[targetProvider]}
+                      synced={syncedModels[targetProvider]}
+                      syncing={syncingModelProvider === targetProvider}
+                      syncError={modelSyncErrors[targetProvider]}
+                      onChange={(m) => onSelectModel(targetProvider, m)}
+                      onChangeThinkingLevel={(l) => onSelectThinkingLevel(targetProvider, l)}
+                      onSync={onSyncModels}
+                    />
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={!composerText.trim() || sending || !!stream}
+                    className="w-8 h-8 rounded-full bg-[var(--text-primary)] text-[var(--bg-canvas)] disabled:opacity-30 flex items-center justify-center transition-opacity shrink-0 cursor-pointer"
+                    title="发送"
+                  >
+                    <ArrowUp className="w-4 h-4 stroke-[2.2]" />
+                  </button>
+                </div>
               </div>
             </div>
           </form>

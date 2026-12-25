@@ -23,13 +23,24 @@ sqlite.pragma('journal_mode=WAL');
 export const db = drizzle(sqlite);
 sqlite.exec(readFileSync(new URL('schema.sql', import.meta.url), 'utf8'));
 
+// Safe additive migration for existing SQLite databases created before model tracking
+for (const tbl of ['messages', 'side_chat_messages'] as const) {
+  const cols = sqlite.prepare(`PRAGMA table_info(${tbl})`).all() as { name: string }[];
+  if (!cols.some((c) => c.name === 'model')) {
+    sqlite.exec(`ALTER TABLE ${tbl} ADD COLUMN model TEXT`);
+  }
+}
+
 export function addMessage(
   threadId: string,
   m: Pick<MessageNode, 'role' | 'rawContent'> & Partial<MessageNode>,
   at = Date.now()
 ) {
   const id = m.id ?? crypto.randomUUID();
-  db.run(sql`INSERT INTO messages VALUES (${id},${threadId},${m.role},${m.provider ?? null},
+  db.run(sql`INSERT INTO messages(
+    id,thread_id,role,provider,model,raw_content,edited_content,
+    included_in_context,visual_widget_json,annotations_json,sort_order,created_at
+  ) VALUES (${id},${threadId},${m.role},${m.provider ?? null},${m.model ?? null},
     ${m.rawContent},${m.editedContent ?? null},${Number(m.includedInContext ?? true)},
     ${JSON.stringify(m.visualWidget) ?? null},${JSON.stringify(m.annotations) ?? null},
     (SELECT coalesce(max(sort_order),-1)+1 FROM messages WHERE thread_id=${threadId}),${at})`);
@@ -51,8 +62,10 @@ export function addSide(
   turn: Omit<SideChatTurn, 'id'> & { id?: string },
   at = Date.now()
 ) {
-  db.run(sql`INSERT INTO side_chat_messages VALUES (${turn.id ?? crypto.randomUUID()},${threadId},
-    ${turn.role},${turn.provider ?? null},${turn.content},${JSON.stringify(turn.quote) ?? null},${at})`);
+  db.run(sql`INSERT INTO side_chat_messages(
+    id,thread_id,role,provider,model,content,quote_json,created_at
+  ) VALUES (${turn.id ?? crypto.randomUUID()},${threadId},
+    ${turn.role},${turn.provider ?? null},${turn.model ?? null},${turn.content},${JSON.stringify(turn.quote) ?? null},${at})`);
 }
 
 export function courseFor(sectionId: string | null) {
@@ -116,7 +129,7 @@ export function messages(threadId?: string, onlyInContext = false) {
     >(
       sql`
     SELECT id,(SELECT id FROM message_figures WHERE message_id=messages.id) figureSetId,
-      thread_id threadId,role,provider,raw_content rawContent,edited_content editedContent,
+      thread_id threadId,role,provider,model,raw_content rawContent,edited_content editedContent,
       included_in_context includedInContext,visual_widget_json widget,annotations_json notes,created_at at
     FROM messages WHERE ${threadId ? sql`thread_id=${threadId}` : sql`1`}
     ${onlyInContext ? sql`AND included_in_context=1` : sql``} ORDER BY thread_id,sort_order`
@@ -126,6 +139,7 @@ export function messages(threadId?: string, onlyInContext = false) {
         ({
           ...m,
           provider: m.provider ?? undefined,
+          model: m.model ?? undefined,
           includedInContext: !!m.includedInContext,
           timestamp: clock(at),
           visualWidget: widget ? JSON.parse(widget) : undefined,
@@ -138,12 +152,13 @@ export function sideTurns(threadId?: string) {
   return db
     .all<SideChatTurn & { threadId: string; at: number; quoteJson: string | null }>(
       sql`
-    SELECT id,thread_id threadId,role,provider,content,quote_json quoteJson,created_at at
+    SELECT id,thread_id threadId,role,provider,model,content,quote_json quoteJson,created_at at
     FROM side_chat_messages ${threadId ? sql`WHERE thread_id=${threadId}` : sql``} ORDER BY created_at,rowid`
     )
     .map(({ at, quoteJson, ...m }) => ({
       ...m,
       provider: m.provider ?? undefined,
+      model: m.model ?? undefined,
       timestamp: clock(at),
       quote: quoteJson ? JSON.parse(quoteJson) : undefined,
     }));

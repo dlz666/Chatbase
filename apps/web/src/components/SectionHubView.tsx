@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowUp, Folder, Layers, MessageSquare } from 'lucide-react';
 import {
-  AIProviderId,
   ChapterNode,
   ConversationThread,
   CourseNode,
@@ -9,16 +8,33 @@ import {
   SectionNode,
 } from '../types/study';
 import { ProviderGlyph } from './Icons';
+import {
+  ModelSelector,
+  SelectedModelsMap,
+  SelectedThinkingLevelsMap,
+  SyncedModelsMap,
+  WebProviderId,
+} from './ModelSelector';
 
 interface SectionHubViewProps {
   course: CourseNode;
   chapter: ChapterNode;
   section: SectionNode;
   threads: ConversationThread[];
+  selectedModels: SelectedModelsMap;
+  selectedThinkingLevels: SelectedThinkingLevelsMap;
+  syncedModels: SyncedModelsMap;
+  syncingModelProvider: WebProviderId | null;
+  modelSyncErrors: Partial<Record<WebProviderId, string>>;
+  onSelectModel: (provider: WebProviderId, model?: string) => void;
+  onSelectThinkingLevel: (provider: WebProviderId, level?: string) => void;
+  onSyncModels: (provider: WebProviderId) => Promise<void>;
   onSelectThread: (threadId: string) => void;
   onCreateThreadWithMessage: (params: {
     sectionId: string;
-    provider: AIProviderId;
+    provider: WebProviderId;
+    model?: string;
+    thinkingLevel?: string;
     prompt: string;
   }) => void;
 }
@@ -28,10 +44,18 @@ export function SectionHubView({
   chapter,
   section,
   threads,
+  selectedModels,
+  selectedThinkingLevels,
+  syncedModels,
+  syncingModelProvider,
+  modelSyncErrors,
+  onSelectModel,
+  onSelectThinkingLevel,
+  onSyncModels,
   onSelectThread,
   onCreateThreadWithMessage,
 }: SectionHubViewProps) {
-  const [provider, setProvider] = useState<AIProviderId>('chatgpt-web');
+  const [provider, setProvider] = useState<WebProviderId>('chatgpt-web');
   const [prompt, setPrompt] = useState('');
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -40,6 +64,8 @@ export function SectionHubView({
     onCreateThreadWithMessage({
       sectionId: section.id,
       provider,
+      model: selectedModels[provider],
+      thinkingLevel: selectedThinkingLevels[provider],
       prompt: prompt.trim(),
     });
     setPrompt('');
@@ -85,10 +111,10 @@ export function SectionHubView({
             className="w-full resize-none bg-transparent text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none px-1.5 py-1"
           />
 
-          <div className="pt-2 px-1 flex items-center justify-between gap-2">
+          <div className="pt-2 px-1 flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex items-center gap-1">
               {(
-                ['chatgpt-web', 'gemini-web', 'claude-web'] as AIProviderId[]
+                ['chatgpt-web', 'gemini-web', 'claude-web'] as WebProviderId[]
               ).map((id) => (
                 <button
                   key={id}
@@ -106,14 +132,30 @@ export function SectionHubView({
               ))}
             </div>
 
-            <button
-              type="submit"
-              disabled={!prompt.trim()}
-              className="w-8 h-8 rounded-full bg-[var(--text-primary)] text-[var(--bg-canvas)] disabled:opacity-30 flex items-center justify-center transition-opacity cursor-pointer"
-              title="新建对话并发送"
-            >
-              <ArrowUp className="w-4 h-4 stroke-[2.2]" />
-            </button>
+            <div className="flex items-center gap-2 ml-auto shrink-0">
+              <ModelSelector
+                provider={provider}
+                placement="down"
+                align="right"
+                value={selectedModels[provider]}
+                thinkingLevel={selectedThinkingLevels[provider]}
+                synced={syncedModels[provider]}
+                syncing={syncingModelProvider === provider}
+                syncError={modelSyncErrors[provider]}
+                onChange={(m) => onSelectModel(provider, m)}
+                onChangeThinkingLevel={(l) => onSelectThinkingLevel(provider, l)}
+                onSync={onSyncModels}
+              />
+
+              <button
+                type="submit"
+                disabled={!prompt.trim()}
+                className="w-8 h-8 rounded-full bg-[var(--text-primary)] text-[var(--bg-canvas)] disabled:opacity-30 flex items-center justify-center transition-opacity cursor-pointer"
+                title="新建对话并发送"
+              >
+                <ArrowUp className="w-4 h-4 stroke-[2.2]" />
+              </button>
+            </div>
           </div>
         </form>
 

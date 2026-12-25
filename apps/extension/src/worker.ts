@@ -109,23 +109,20 @@ async function findTab(job: Job): Promise<number> {
       if (job.remoteId) {
         if (status.remoteId !== job.remoteId) continue;
         if (status.state === 'IDLE' && status.draft === 'different') {
+          if (job.provider === 'gemini-web') return tabId;
           draftConflict = true;
           continue;
         }
         if (status.state === 'IDLE') return tabId;
       } else {
-        if (
-          !status.remoteId &&
-          !status.hasAnswers &&
-          status.state === 'IDLE' &&
-          status.draft !== 'different'
-        ) {
+        const draftOk = job.provider === 'gemini-web' || status.draft !== 'different';
+        if (!status.remoteId && !status.hasAnswers && status.state === 'IDLE' && draftOk) {
           return tabId;
         }
       }
     }
 
-    // Pass 2: For a new chat (!job.remoteId), reuse an existing idle tab with empty input:
+    // Pass 2: For a new chat (!job.remoteId), reuse an existing idle tab:
     // Try fast 1.6s SPA New-Chat click first; if sidebar is collapsed or click doesn't reset,
     // deterministically navigate the tab via chrome.tabs.update(tabId, { url: finalUrl })!
     if (!job.remoteId) {
@@ -134,7 +131,8 @@ async function findTab(job: Job): Promise<number> {
       for (const tab of reusable) {
         const tabId = tab.id!;
         const status = await probe(tabId, job);
-        if (status && !status.temporary && status.state === 'IDLE' && status.draft === 'empty') {
+        const draftOk = job.provider === 'gemini-web' || status?.draft === 'empty';
+        if (status && !status.temporary && status.state === 'IDLE' && draftOk) {
           const spa = await chrome.tabs
             .sendMessage(
               tabId,
@@ -247,6 +245,85 @@ async function capture(job: Dispatch & { id: string; type: 'CAPTURE' }) {
   }
 }
 
+// Inspect available models from an existing (or background-opened) tab for the provider.
+async function listModels(job: { id: string; provider: Provider; type: 'LIST_MODELS' }) {
+  const origin = new URL(routes[job.provider][0]).origin;
+  const tabs = (await chrome.tabs.query({ url: origin + '/*' })).filter(
+    (t) => t.id && t.url && !t.discarded && !isTabBusy(t.id)
+  );
+  const sorted = [...tabs].sort((a, b) => Number(b.active) - Number(a.active));
+  let tabId: number | undefined;
+  let openedNew = false;
+
+  for (const tab of sorted) {
+    const id = tab.id!;
+    let status = await chrome.tabs
+      .sendMessage(id, { type: 'READY', provider: job.provider, text: '' }, { frameId: 0 })
+      .catch(() => null);
+    if (!status && tab.status === 'complete') {
+      await ensureScriptsInjected(id);
+      status = await chrome.tabs
+        .sendMessage(id, { type: 'READY', provider: job.provider, text: '' }, { frameId: 0 })
+        .catch(() => null);
+    }
+    if (status && status.state !== 'STREAMING') {
+      tabId = id;
+      break;
+    }
+  }
+
+  if (tabId === undefined) {
+    const finalUrl = buildProviderUrl(job.provider, undefined, false, tabs);
+    const created = await chrome.tabs.create({ url: finalUrl, active: false });
+    tabId = created.id!;
+    openedNew = true;
+  }
+
+  jobs.set(job.id, { tabId });
+  try {
+    const maxAttempts = openedNew ? 40 : 12;
+    for (let i = 0; i < maxAttempts && jobs.has(job.id); i++) {
+      if (i) await new Promise((r) => setTimeout(r, 450));
+      let status = await chrome.tabs
+        .sendMessage(tabId, { type: 'READY', provider: job.provider, text: '' }, { frameId: 0 })
+        .catch(() => null);
+      if (!status) {
+        await ensureScriptsInjected(tabId);
+        status = await chrome.tabs
+          .sendMessage(tabId, { type: 'READY', provider: job.provider, text: '' }, { frameId: 0 })
+          .catch(() => null);
+      }
+      if (!status || status.state === 'LOADING') continue;
+      if (status.state === 'CAPTCHA_REQUIRED' || status.state === 'LOGIN_REQUIRED') {
+        await chrome.tabs.update(tabId, { active: true });
+        throw Error(status.state);
+      }
+      if (status.state === 'STREAMING') {
+        throw Error('网页正在生成回复，请稍后再同步模型列表');
+      }
+      const result = await chrome.tabs.sendMessage(
+        tabId,
+        { type: 'LIST_MODELS', provider: job.provider, id: job.id },
+        { frameId: 0 }
+      );
+      if (result?.error) throw Error(result.error);
+      send({
+        type: 'MODELS',
+        id: job.id,
+        provider: job.provider,
+        current: result?.current,
+        currentThinkingLevel: result?.currentThinkingLevel,
+        models: Array.isArray(result?.models) ? result.models : [],
+        thinkingLevels: Array.isArray(result?.thinkingLevels) ? result.thinkingLevels : undefined,
+      });
+      return;
+    }
+    throw Error('网页未就绪，请先打开或登录对应网页标签后重试');
+  } finally {
+    releaseJob(job.id);
+  }
+}
+
 function connect() {
   if (socket && socket.readyState <= WebSocket.OPEN) return;
   socket = new WebSocket('ws://127.0.0.1:4318/ws/bridge');
@@ -257,6 +334,7 @@ function connect() {
   socket.onmessage = ({ data }) => {
     const job = JSON.parse(data);
     if (job.type === 'CAPTURE') capture(job).catch((e) => fail(job.id, e.message));
+    if (job.type === 'LIST_MODELS') listModels(job).catch((e) => fail(job.id, e.message));
     if (job.type === 'DISPATCH') {
       dispatch(job).catch((e) => fail(job.id, e.message));
     }
