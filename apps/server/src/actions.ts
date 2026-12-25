@@ -187,7 +187,8 @@ export function action(name: string, data: unknown): unknown {
         const edit = input.editedContent === m.rawContent ? null : input.editedContent;
         if (edit !== m.editedContent) {
           db.run(sql`UPDATE messages SET edited_content=${edit} WHERE id=${messageId}`);
-          markEdit(threadId, m, m === turns.at(-1), edit ?? m.rawContent);
+          const lastInContext = turns.filter((t) => t.includedInContext).at(-1);
+          markEdit(threadId, m, m === lastInContext, edit ?? m.rawContent);
         }
       } else if ('includedInContext' in input) {
         if (m.includedInContext !== input.includedInContext) {
@@ -214,6 +215,9 @@ export function action(name: string, data: unknown): unknown {
       requireThread(threadId);
       if (isBusy(threadId, true)) throw Error('旁路对话正在生成');
       let target = threadId;
+      const sideMeta = db.get<{ sideGroupId: string | null }>(
+        sql`SELECT side_group_id sideGroupId FROM side_context WHERE thread_id=${threadId}`
+      );
       if (name === 'promote_side') {
         const turns = sideTurns(threadId);
         if (!turns.length) throw Error('旁路对话为空');
@@ -229,7 +233,21 @@ export function action(name: string, data: unknown): unknown {
             rawContent: m.quote ? '「' + m.quote.text + '」\n' + m.content : m.content,
           });
         reseed(target);
+        // Remove the folded non-context copy from the original thread since it was promoted to its own thread
+        const groupId =
+          sideMeta?.sideGroupId ??
+          db.get<{ sideGroupId: string | null }>(
+            sql`SELECT side_group_id sideGroupId FROM messages
+              WHERE thread_id=${threadId} AND from_side_chat=1 AND included_in_context=0
+              ORDER BY sort_order DESC LIMIT 1`
+          )?.sideGroupId;
+        if (groupId) {
+          db.run(
+            sql`DELETE FROM messages WHERE thread_id=${threadId} AND side_group_id=${groupId} AND included_in_context=0`
+          );
+        }
       }
+      // Note: clear_side only resets the active right-drawer session; archived folded turns in `messages` are preserved!
       db.run(sql`DELETE FROM side_context WHERE thread_id=${threadId}`);
       db.run(sql`DELETE FROM side_chat_messages WHERE thread_id=${threadId}`);
       return { id: target };

@@ -26,12 +26,14 @@ export function reseed(threadId: string) {
 
 // Preserve the last remote wording across repeated local edits before the next send.
 export function markEdit(threadId: string, m: MessageNode, latest: boolean, after: string) {
+  // Editing a message that is currently excluded from context (e.g. folded Side chat archive)
+  // does not alter the remote main conversation's active context.
+  if (!m.includedInContext) return;
   const { strategy } = binding(
     threadId,
     m.provider && m.provider !== 'merged' ? m.provider : 'chatgpt-web'
   );
-  if (strategy === 'clean_reseed' || !latest || m.role !== 'assistant' || !m.includedInContext)
-    return reseed(threadId);
+  if (strategy === 'clean_reseed' || !latest || m.role !== 'assistant') return reseed(threadId);
   const before = m.rawContent;
   let left = 0,
     right = 0;
@@ -95,7 +97,8 @@ export function plan(input: Request): Dispatch {
   const { threadId, provider, model, thinkingLevel, content } = input;
   const { strategy, diff, remoteId } = binding(threadId, provider);
   const last = db.get<{ provider: string }>(sql`SELECT provider FROM messages
-    WHERE thread_id=${threadId} AND role='assistant' ORDER BY sort_order DESC LIMIT 1`);
+    WHERE thread_id=${threadId} AND role='assistant' AND included_in_context=1
+    ORDER BY sort_order DESC LIMIT 1`);
   if (last?.provider === provider && remoteId && strategy !== 'clean_reseed') {
     if (strategy === 'clean') return { provider, model, thinkingLevel, remoteId, text: content };
     if (diff) {
@@ -129,7 +132,7 @@ export async function recapture(data: unknown) {
   const key = threadId + '/main';
   const provider = 'chatgpt-web';
   const { remoteId } = binding(threadId, provider);
-  const turns = messages(threadId);
+  const turns = messages(threadId).filter((m) => !m.fromSideChat);
   const last = turns.at(-1),
     question = turns.at(-2);
   if (isBusy(threadId, false)) throw Error('当前对话正在同步');
@@ -200,39 +203,89 @@ export async function send(data: unknown, notify: (event: object) => void) {
     stream('', false);
     if (side) {
       binding(threadId, provider);
-      const saved = db.get<{ snapshot: string }>(
-        sql`SELECT snapshot FROM side_context WHERE thread_id=${threadId}`
+      const saved = db.get<{
+        snapshot: string;
+        provider: string | null;
+        remoteId: string | null;
+        sideGroupId: string | null;
+      }>(
+        sql`SELECT snapshot,provider,remote_id remoteId,side_group_id sideGroupId
+          FROM side_context WHERE thread_id=${threadId}`
       );
       const snapshot = saved?.snapshot ?? context(threadId);
+      const sideGroupId = saved?.sideGroupId ?? crypto.randomUUID();
       const quoted = (text: string, ref?: Request['quote']) =>
         ref ? '「' + ref.text + '」\n' + text : text;
-      const history = [
-        snapshot,
-        ...sideTurns(threadId).map(
-          (t) => (t.role === 'user' ? '提问' : '笔记回复') + '：' + quoted(t.content, t.quote)
-        ),
-      ]
-        .filter(Boolean)
-        .join('\n\n');
-      const reply = await dispatch(
-        {
-          provider,
-          model,
-          thinkingLevel,
-          temporary: provider === 'chatgpt-web',
-          ...migration(history, quoted(content, quote)),
-        },
-        stream
-      );
+      const useTemporary = provider === 'chatgpt-web' && !!input.temporary;
+      const canContinue = !useTemporary && !!saved?.remoteId && saved.provider === provider;
+
+      const dispatchPayload: Dispatch = canContinue
+        ? {
+            provider,
+            model,
+            thinkingLevel,
+            remoteId: saved!.remoteId!,
+            text: quoted(content, quote),
+          }
+        : {
+            provider,
+            model,
+            thinkingLevel,
+            temporary: useTemporary,
+            ...migration(
+              [
+                snapshot,
+                ...sideTurns(threadId).map(
+                  (t) =>
+                    (t.role === 'user' ? '提问' : '笔记回复') + '：' + quoted(t.content, t.quote)
+                ),
+              ]
+                .filter(Boolean)
+                .join('\n\n'),
+              quoted(content, quote)
+            ),
+          };
+
+      const reply = await dispatch(dispatchPayload, stream);
+      const nextRemoteId = useTemporary
+        ? null
+        : (reply.remoteId ?? (canContinue ? saved!.remoteId : null) ?? null);
+      const replyText = reply.content || reply.widget!.heading;
+      const archivedQuestion = quote ? `> 「${quote.text}」\n\n${content}` : content;
+
       db.transaction(() => {
-        db.run(sql`INSERT OR IGNORE INTO side_context VALUES (${threadId},${snapshot})`);
+        db.run(sql`INSERT INTO side_context(thread_id,snapshot,provider,remote_id,side_group_id)
+          VALUES (${threadId},${snapshot},${provider},${nextRemoteId},${sideGroupId})
+          ON CONFLICT(thread_id) DO UPDATE SET
+            provider=excluded.provider,
+            remote_id=excluded.remote_id,
+            side_group_id=excluded.side_group_id`);
         addSide(threadId, { role: 'user', content, quote: quote ?? undefined });
         addSide(threadId, {
           role: 'assistant',
           provider,
           model: reply.model ?? fallbackModel,
-          content: reply.content || reply.widget!.heading,
+          content: replyText,
         });
+        // Archive directly into the main thread as folded non-context turns so Side chat is never lost
+        addMessage(threadId, {
+          role: 'user',
+          rawContent: archivedQuestion,
+          includedInContext: false,
+          fromSideChat: true,
+          sideGroupId,
+        });
+        const archivedId = addMessage(threadId, {
+          role: 'assistant',
+          provider,
+          model: reply.model ?? fallbackModel,
+          rawContent: replyText,
+          includedInContext: false,
+          fromSideChat: true,
+          sideGroupId,
+          visualWidget: reply.widget,
+        });
+        saveFigures(archivedId, reply.figures);
       });
     } else {
       const payload = plan(input);

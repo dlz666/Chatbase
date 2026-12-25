@@ -26,6 +26,10 @@ const DEFAULT_SIDEBAR_WIDTH = 280;
 const MIN_SIDEBAR_WIDTH = 216;
 const MAX_SIDEBAR_WIDTH = 480;
 
+const DEFAULT_RIGHT_DRAWER_WIDTH = 420;
+const MIN_RIGHT_DRAWER_WIDTH = 320;
+const MAX_RIGHT_DRAWER_WIDTH = 820;
+
 export function App() {
   const [darkMode, setDarkMode] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -33,7 +37,14 @@ export function App() {
     const saved = Number(localStorage.getItem('chatbase-sidebar-width'));
     return saved >= MIN_SIDEBAR_WIDTH && saved <= MAX_SIDEBAR_WIDTH ? saved : DEFAULT_SIDEBAR_WIDTH;
   });
+  const [rightDrawerWidth, setRightDrawerWidth] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('chatbase-right-drawer-width'));
+    return saved >= MIN_RIGHT_DRAWER_WIDTH && saved <= MAX_RIGHT_DRAWER_WIDTH
+      ? saved
+      : DEFAULT_RIGHT_DRAWER_WIDTH;
+  });
   const isResizingRef = useRef(false);
+  const isResizingRightRef = useRef(false);
 
   const { courses, threads, run, streams, online, bridgeVersion, error, setError } =
     useKnowledgeBase();
@@ -143,7 +154,7 @@ export function App() {
     }
   }, []);
 
-  // Left-right drag resize handlers for Sidebar
+  // Left-right drag resize handlers for Sidebar & RightDrawer (Side chat)
   const handleStartResize = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     isResizingRef.current = true;
@@ -151,29 +162,61 @@ export function App() {
     document.body.style.userSelect = 'none';
   }, []);
 
+  const handleStartRightResize = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    isResizingRightRef.current = true;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  }, []);
+
   useEffect(() => {
     const onMouseMove = (e: MouseEvent) => {
-      if (!isResizingRef.current) return;
-      const clamped = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, e.clientX));
-      setSidebarWidth(clamped);
+      if (isResizingRef.current) {
+        const clamped = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, e.clientX));
+        setSidebarWidth(clamped);
+      } else if (isResizingRightRef.current) {
+        const dynamicMax = Math.min(
+          MAX_RIGHT_DRAWER_WIDTH,
+          Math.max(MIN_RIGHT_DRAWER_WIDTH, window.innerWidth - 360)
+        );
+        const clamped = Math.min(
+          dynamicMax,
+          Math.max(MIN_RIGHT_DRAWER_WIDTH, window.innerWidth - e.clientX)
+        );
+        setRightDrawerWidth(clamped);
+      }
     };
     const onMouseUp = () => {
-      if (!isResizingRef.current) return;
+      if (!isResizingRef.current && !isResizingRightRef.current) return;
       isResizingRef.current = false;
+      isResizingRightRef.current = false;
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
     };
+    const onWindowResize = () => {
+      const dynamicMax = Math.min(
+        MAX_RIGHT_DRAWER_WIDTH,
+        Math.max(MIN_RIGHT_DRAWER_WIDTH, window.innerWidth - 360)
+      );
+      setRightDrawerWidth((w) => Math.min(dynamicMax, Math.max(MIN_RIGHT_DRAWER_WIDTH, w)));
+    };
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('resize', onWindowResize);
     return () => {
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('resize', onWindowResize);
     };
   }, []);
 
   useEffect(() => {
     localStorage.setItem('chatbase-sidebar-width', String(sidebarWidth));
   }, [sidebarWidth]);
+
+  useEffect(() => {
+    localStorage.setItem('chatbase-right-drawer-width', String(rightDrawerWidth));
+  }, [rightDrawerWidth]);
 
   const toggleTheme = () => {
     const next = !darkMode;
@@ -388,6 +431,11 @@ export function App() {
       messageId,
       includedInContext: !activeThread?.messages.find((m) => m.id === messageId)?.includedInContext,
     });
+  const handleSetMessagesContext = async (messageIds: string[], includedInContext: boolean) => {
+    for (const messageId of messageIds) {
+      await run('set_message_context_flag', { threadId, messageId, includedInContext });
+    }
+  };
   type Question = {
     content: string;
     provider: AIProviderId;
@@ -397,7 +445,8 @@ export function App() {
   };
   const handleSendMessageInThread = (params: Question) =>
     run('send', { threadId, ...params, temporary: temporary() });
-  const handleSendSideChat = (params: Question) => run('send', { threadId, ...params, side: true });
+  const handleSendSideChat = (params: Question) =>
+    run('send', { threadId, ...params, side: true, temporary: temporary() });
   const handleAdoptArenaReply = (params: {
     prompt: string;
     chosenContent: string;
@@ -513,7 +562,7 @@ export function App() {
                   onClick={() =>
                     handleSelectSection(activeLocation.course.id, activeLocation.section.id)
                   }
-                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors truncate max-w-[45%] min-w-0 cursor-pointer"
                   title="查看本小节下的全部对话"
                 >
                   {activeLocation.section.code} {activeLocation.section.title}
@@ -705,6 +754,7 @@ export function App() {
               onSaveMessageEdit={handleSaveMessageEdit}
               onResetMessageEdit={handleResetMessageEdit}
               onToggleMessageContext={handleToggleMessageContext}
+              onSetMessagesContext={handleSetMessagesContext}
               onOpenSideChatWithQuote={handleOpenSideChatWithQuote}
               onSendMessage={handleSendMessageInThread}
               onAdoptArenaReply={handleAdoptArenaReply}
@@ -720,6 +770,9 @@ export function App() {
       {/* Right Side Chat & Pinned Visual Panel */}
       <RightDrawer
         key={activeThreadId}
+        width={rightDrawerWidth}
+        onStartResize={handleStartRightResize}
+        onResetWidth={() => setRightDrawerWidth(DEFAULT_RIGHT_DRAWER_WIDTH)}
         stream={streams[threadId + '/side']}
         openSideChat={sideChatOpen}
         sideChatTurns={activeThread?.sideChatMessages ?? []}

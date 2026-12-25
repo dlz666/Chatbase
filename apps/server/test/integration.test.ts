@@ -223,16 +223,40 @@ test('direct, patch, failed send, clean reseed, provider switch, side isolation 
   assert.match(last().text, /conversation_context/);
   const mainRemote = 'url-' + jobs.length;
   await send('side one', { side: true });
-  assert.equal(last().temporary, true);
+  assert.equal(last().temporary, false);
   assert.match(last().text, /switch/);
+  const sideRemote = 'url-' + jobs.length;
+  // Side chat turns are archived as folded non-context rows in main messages without polluting active context
+  const archivedAfterOne = (await turns()).filter(
+    (m: { fromSideChat?: boolean; includedInContext: boolean }) =>
+      m.fromSideChat && !m.includedInContext
+  );
+  assert.equal(archivedAfterOne.length, 2);
+  assert.doesNotMatch(
+    JSON.stringify(await api('get_thread_messages', { threadId, onlyInContext: true })),
+    /side one/
+  );
+  // Main chat continues seamlessly in its own bound remote session
   await send('later', { provider: 'gemini-web' });
   assert.equal(last().remoteId, mainRemote);
+  // Side chat Turn 2 reuses the SAME remote Side chat conversation (no new chat per turn!)
   await send('side two', { side: true });
+  assert.equal(last().remoteId, sideRemote);
+  assert.equal(last().text, 'side two');
+  // Switching provider inside Side chat hot-migrates snapshot + side history without main's 'later'
+  await send('side gem', { side: true, provider: 'gemini-web' });
+  assert.ok(!last().remoteId);
   assert.match(last().text, /side one/);
+  assert.match(last().text, /side two/);
   assert.doesNotMatch(last().text, /later/);
+  // clear_side resets right drawer while keeping folded Side chat archives in main thread
+  await api('clear_side', { threadId });
+  assert.match(JSON.stringify(await turns()), /side one/);
+  // promote_side creates standalone thread and removes its folded duplicate from original thread
+  await send('side promo', { side: true });
   const promoted = await api('promote_side', { threadId });
-  assert.equal((await api('get_thread_messages', { threadId: promoted.id })).length, 4);
-  assert.doesNotMatch(JSON.stringify(await turns()), /side one/);
+  assert.equal((await api('get_thread_messages', { threadId: promoted.id })).length, 2);
+  assert.doesNotMatch(JSON.stringify(await turns()), /side promo/);
   await api('adopt', {
     threadId,
     prompt: 'dual',

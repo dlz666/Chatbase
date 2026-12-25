@@ -42,6 +42,8 @@ export interface MessageNode {
   editedContent: string | null;
   editSummary?: string;
   includedInContext: boolean;
+  fromSideChat?: boolean;
+  sideGroupId?: string;
   timestamp: string;
   visualWidget?: VisualWidgetData;
   figureSetId?: string | null;

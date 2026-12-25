@@ -1,8 +1,9 @@
-import { adapter } from './dom';
+import { adapter } from "./dom";
+import { withChatGPTPicker } from "./chatgptPicker";
 
-export default adapter({
+const chatgpt = adapter({
   editor:
-    '#prompt-textarea,[data-composer-input] [contenteditable=true][role=textbox],form .ProseMirror[contenteditable=true]',
+    "#prompt-textarea,[data-composer-input] [contenteditable=true][role=textbox],form .ProseMirror[contenteditable=true]",
   send: 'button[data-testid="send-button"],button[data-testid="composer-send-button"],button[type=submit][aria-label="Send" i],button[aria-label*="Send prompt" i],button[aria-label="发送"],button[aria-label*="发送提示"],button[aria-label*="发送消息"]',
   stop: 'button[data-testid="stop-button"],button[data-testid*="stop"],button[aria-label*="Stop" i],button[aria-label*="停止"]',
   user: 'article[data-turn="user"],[data-testid^="conversation-turn-"]:has([data-message-author-role="user"]),[data-user-message-bubble],[data-message-author-role="user"]',
@@ -29,10 +30,14 @@ export default adapter({
       'main header button[aria-haspopup="menu"]',
       'header button[aria-haspopup="menu"]',
     ],
-    triggerTextRegex: /chatgpt|gpt|o[134]|auto|instant|thinking|pro|mini|自动|即时|思考|推理/i,
+    triggerTextRegex:
+      /chatgpt|gpt|o[134]|auto|instant|thinking|pro|mini|自动|即时|思考|推理/i,
     menu: '[data-radix-popper-content-wrapper] [role="menu"],[role="menu"],[role="listbox"]',
     item: '[role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"],[role="option"]',
     subMenuTriggers: /legacy models|more models|旧版模型|更多模型/i,
-    thinkingTrigger: /thinking\s*(time|effort|level)|reasoning\s*effort|思考(时间|等级|深度)/i,
+    thinkingTrigger:
+      /thinking\s*(time|effort|level)|reasoning\s*effort|思考(时间|等级|深度)/i,
   },
 });
+
+export default withChatGPTPicker(chatgpt);

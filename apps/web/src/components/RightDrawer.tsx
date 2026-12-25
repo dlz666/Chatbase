@@ -31,6 +31,9 @@ export interface SideChatContextQuote {
 }
 
 interface RightDrawerProps {
+  width: number;
+  onStartResize: (e: React.MouseEvent) => void;
+  onResetWidth: () => void;
   stream?: import('../api').Stream;
   openSideChat: boolean;
   sideChatTurns: SideChatTurn[];
@@ -66,6 +69,9 @@ interface RightDrawerProps {
 }
 
 export function RightDrawer({
+  width,
+  onStartResize,
+  onResetWidth,
   openSideChat,
   stream,
   sideChatTurns,
@@ -127,7 +133,19 @@ export function RightDrawer({
   };
 
   return (
-    <aside className="w-[390px] xl:w-[420px] shrink-0 h-full bg-[var(--bg-panel)] border-l border-[var(--border-subtle)] flex flex-col">
+    <aside
+      style={{ width: `${width}px` }}
+      className="relative shrink-0 h-full bg-[var(--bg-panel)] border-l border-[var(--border-subtle)] flex flex-col"
+    >
+      {/* Drag-to-resize vertical handle on left edge */}
+      <div
+        onMouseDown={onStartResize}
+        onDoubleClick={onResetWidth}
+        title="左右拖拽调整侧栏宽度（双击恢复默认）"
+        className="absolute top-0 -left-[3px] bottom-0 w-[6px] z-30 cursor-col-resize group flex justify-center"
+      >
+        <div className="w-[2px] h-full bg-transparent group-hover:bg-white/20 group-active:bg-blue-400/60 transition-colors" />
+      </div>
       {/* Official Codex / ChatGPT Desktop style Side chat header */}
       <div className="h-12 px-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0 select-none">
         <div className="flex items-center gap-1">
@@ -179,7 +197,7 @@ export function RightDrawer({
                 type="button"
                 onClick={onClearSideChat}
                 className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                title="清空当前临时 Side chat"
+                title="开启新的旁路话题（当前记录已折叠保存在主对话下方）"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
@@ -217,9 +235,9 @@ export function RightDrawer({
         </div>
       ) : (
         <div className="flex-1 flex flex-col min-h-0">
-          {/* Subtle ephemeral context notice */}
+          {/* Subtle context & persistence notice */}
           <div className="px-4 py-2 border-b border-[var(--border-subtle)] text-[12px] text-[var(--text-muted)] flex items-center justify-between">
-            <span>自动继承当前主对话上下文 · 提问不会写入主对话历史</span>
+            <span>单会话续聊 · 内容自动折叠归档至主对话下方（不污染主上下文）</span>
           </div>
 
           {/* Side chat conversation stream */}

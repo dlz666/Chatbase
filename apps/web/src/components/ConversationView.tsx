@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   History,
+  MessageSquare,
   MessageSquarePlus,
   Pencil,
   RefreshCw,
@@ -73,6 +74,7 @@ interface ConversationViewProps {
   onSaveMessageEdit: (messageId: string, newContent: string) => Promise<unknown>;
   onResetMessageEdit: (messageId: string) => void;
   onToggleMessageContext: (messageId: string) => void;
+  onSetMessagesContext: (messageIds: string[], includedInContext: boolean) => Promise<unknown>;
   onOpenSideChatWithQuote: (
     messageId: string,
     selectedText: string,
@@ -111,6 +113,7 @@ export function ConversationView({
   onSaveMessageEdit,
   onResetMessageEdit,
   onToggleMessageContext,
+  onSetMessagesContext,
   onOpenSideChatWithQuote,
   onSendMessage,
   onAdoptArenaReply,
@@ -126,6 +129,9 @@ export function ConversationView({
   const [editDraft, setEditDraft] = useState('');
   const [viewingRawIds, setViewingRawIds] = useState<Record<string, boolean>>({});
   const [expandedExcludedIds, setExpandedExcludedIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [expandedSideGroups, setExpandedSideGroups] = useState<
     Record<string, boolean>
   >({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -237,6 +243,34 @@ export function ConversationView({
     onOpenSideChatWithQuote(messageId, ann.anchorText);
   };
 
+  const lastMainMessage = [...thread.messages].reverse().find((m) => !m.fromSideChat);
+
+  type TimelineEntry =
+    | { kind: 'message'; msg: MessageNode }
+    | { kind: 'side-group'; key: string; messages: MessageNode[] };
+
+  const timelineEntries: TimelineEntry[] = [];
+  for (const msg of thread.messages) {
+    if (msg.fromSideChat && !msg.includedInContext) {
+      const prev = timelineEntries.at(-1);
+      const prevGroupId = prev?.kind === 'side-group' ? prev.messages[0].sideGroupId : undefined;
+      if (
+        prev?.kind === 'side-group' &&
+        ((msg.sideGroupId && prevGroupId === msg.sideGroupId) || (!msg.sideGroupId && !prevGroupId))
+      ) {
+        prev.messages.push(msg);
+      } else {
+        timelineEntries.push({
+          kind: 'side-group',
+          key: `side-grp-${msg.sideGroupId ?? msg.id}-${msg.id}`,
+          messages: [msg],
+        });
+      }
+    } else {
+      timelineEntries.push({ kind: 'message', msg });
+    }
+  }
+
   return (
     <div className="h-full flex flex-col relative bg-[var(--bg-canvas)]">
       {/* Text Selection Floating Action Bar -> Side chat or Gemini verify */}
@@ -290,7 +324,194 @@ export function ConversationView({
       {/* Main Borderless Conversation Stream */}
       <div className="flex-1 overflow-y-auto px-5 sm:px-8 pt-6 pb-36">
         <div className="max-w-[768px] mx-auto space-y-7">
-          {thread.messages.map((msg) => {
+          {timelineEntries.map((entry) => {
+            if (entry.kind === 'side-group') {
+              const expanded = !!expandedSideGroups[entry.key];
+              const groupMsgs = entry.messages;
+              const roundCount = Math.max(
+                1,
+                groupMsgs.filter((m) => m.role === 'user').length
+              );
+              const firstQuestion =
+                groupMsgs.find((m) => m.role === 'user')?.rawContent ??
+                groupMsgs[0]?.rawContent ??
+                '';
+              const cleanPreview = firstQuestion
+                .replace(/^>\s*「[^」]*」\s*/m, '')
+                .replace(/\s+/g, ' ')
+                .trim();
+
+              if (!expanded) {
+                return (
+                  <div
+                    key={entry.key}
+                    className="px-3.5 py-2 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-hover)]/40 flex items-center justify-between gap-3 text-[12.5px] text-[var(--text-muted)]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                      <span className="truncate">
+                        Side chat 旁路记录 ({roundCount} 轮 · 未纳入上下文)：
+                        {cleanPreview.slice(0, 48)}
+                        {cleanPreview.length > 48 ? '...' : ''}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedSideGroups((prev) => ({
+                            ...prev,
+                            [entry.key]: true,
+                          }))
+                        }
+                        className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                      >
+                        查看
+                      </button>
+                      <span>·</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSetMessagesContext(
+                            groupMsgs.map((m) => m.id),
+                            true
+                          )
+                        }
+                        className="text-teal-400 hover:underline cursor-pointer"
+                      >
+                        纳入上下文
+                      </button>
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <div
+                  key={entry.key}
+                  className="rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-panel)]/65 overflow-hidden"
+                >
+                  <div className="px-4 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 text-[12.5px] text-[var(--text-muted)]">
+                    <div className="inline-flex items-center gap-2 min-w-0">
+                      <MessageSquare className="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)]" />
+                      <span className="truncate">
+                        Side chat 旁路记录（{roundCount} 轮 · 未纳入主线上下文）
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSetMessagesContext(
+                            groupMsgs.map((m) => m.id),
+                            true
+                          )
+                        }
+                        className="text-teal-400 hover:underline cursor-pointer"
+                      >
+                        全部纳入上下文
+                      </button>
+                      <span>·</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedSideGroups((prev) => ({
+                            ...prev,
+                            [entry.key]: false,
+                          }))
+                        }
+                        className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                      >
+                        折叠
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="p-4 space-y-5">
+                    {groupMsgs.map((sm) => {
+                      const smText = sm.editedContent ?? sm.rawContent;
+                      if (sm.role === 'user') {
+                        return (
+                          <div key={sm.id} className="flex justify-end">
+                            <div className="max-w-[85%] px-3.5 py-2 rounded-2xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] text-[14.5px] leading-relaxed text-[var(--text-primary)]">
+                              <MathMarkdown content={smText} />
+                            </div>
+                          </div>
+                        );
+                      }
+                      const smProvider = sm.provider ?? 'chatgpt-web';
+                      return (
+                        <div key={sm.id} className="group space-y-2">
+                          <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--text-muted)]">
+                            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
+                              <ProviderGlyph provider={smProvider} className="w-3.5 h-3.5" />
+                              {PROVIDER_META[smProvider].label}
+                              {sm.model && (
+                                <span className="text-[11.5px] font-normal text-[var(--text-muted)]">
+                                  · {sm.model}
+                                </span>
+                              )}
+                            </span>
+
+                            <div className="flex items-center gap-2 opacity-70 group-hover:opacity-100 transition-opacity">
+                              <button
+                                type="button"
+                                onClick={() => onToggleMessageContext(sm.id)}
+                                className="inline-flex items-center gap-1 hover:text-teal-400 transition-colors cursor-pointer"
+                              >
+                                <Eye className="w-3 h-3" />
+                                <span>纳入上下文</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => copyMessage(sm)}
+                                className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                              >
+                                {copiedId === sm.id ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-teal-400" />
+                                    <span className="text-teal-400">已复制</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>复制</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="text-[14.5px]">
+                            <MessageBody
+                              figureSetId={sm.figureSetId}
+                              content={smText}
+                              annotations={sm.annotations}
+                              onSelectAnnotation={(ann) =>
+                                handleOpenAnnotationInSideChat(sm.id, ann)
+                              }
+                            />
+                            {sm.visualWidget && (
+                              <VisualWidgetCard
+                                widget={sm.visualWidget}
+                                isPinned={pinnedWidgetId === sm.visualWidget.id}
+                                onTogglePin={() =>
+                                  onTogglePinWidget(sm.visualWidget!.id, sm.id)
+                                }
+                              />
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            }
+
+            const msg = entry.msg;
             const effectiveText =
               viewingRawIds[msg.id] || msg.editedContent === null
                 ? msg.rawContent
@@ -436,6 +657,13 @@ export function ConversationView({
                       )}
                     </span>
 
+                    {msg.fromSideChat && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/[0.04] text-[var(--text-muted)] border border-[var(--border-subtle)] text-[11px]">
+                        <MessageSquare className="w-3 h-3" />
+                        来自 Side chat
+                      </span>
+                    )}
+
                     {isEdited && (
                       <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-white/[0.05] text-[var(--text-secondary)] border border-[var(--border-subtle)] text-[11.5px]">
                         <History className="w-3 h-3" />
@@ -573,7 +801,7 @@ export function ConversationView({
                       )}
                     </button>
 
-                    {msg.provider === 'chatgpt-web' && msg === thread.messages.at(-1) &&
+                    {msg.provider === 'chatgpt-web' && msg === lastMainMessage &&
                       !isEdited && !!thread.hasChatGPTSession && (
                       <button
                         type="button"

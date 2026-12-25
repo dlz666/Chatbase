@@ -122,10 +122,11 @@ async function findTab(job: Job): Promise<number> {
       }
     }
 
-    // Pass 2: For a new chat (!job.remoteId), reuse an existing idle tab:
-    // Try fast 1.6s SPA New-Chat click first; if sidebar is collapsed or click doesn't reset,
-    // deterministically navigate the tab via chrome.tabs.update(tabId, { url: finalUrl })!
-    if (!job.remoteId) {
+    // Pass 2: Reuse an existing idle tab when appropriate:
+    // - For a new chat (!job.remoteId): try fast SPA New-Chat click first, else navigate to home.
+    // - For an existing chat (job.remoteId) when >= 2 provider tabs are already open: reuse an idle
+    //   background tab to navigate to `finalUrl` so Main + Side can stay warm in 2 tabs without tab sprawl.
+    if (!job.remoteId || tabs.length >= 2) {
       // Prefer reusing a background tab first so we don't disturb an active foreground tab
       const reusable = [...tabs].sort((a, b) => Number(a.active) - Number(b.active));
       for (const tab of reusable) {
@@ -133,14 +134,19 @@ async function findTab(job: Job): Promise<number> {
         const status = await probe(tabId, job);
         const draftOk = job.provider === 'gemini-web' || status?.draft === 'empty';
         if (status && !status.temporary && status.state === 'IDLE' && draftOk) {
-          const spa = await chrome.tabs
-            .sendMessage(
-              tabId,
-              { type: 'TRY_SPA_NEW_CHAT', provider: job.provider },
-              { frameId: 0 }
-            )
-            .catch(() => null);
-          if (!spa?.ok) {
+          if (!job.remoteId) {
+            const spa = await chrome.tabs
+              .sendMessage(
+                tabId,
+                { type: 'TRY_SPA_NEW_CHAT', provider: job.provider },
+                { frameId: 0 }
+              )
+              .catch(() => null);
+            if (!spa?.ok) {
+              await chrome.tabs.update(tabId, { url: finalUrl });
+              await new Promise((r) => setTimeout(r, 600));
+            }
+          } else {
             await chrome.tabs.update(tabId, { url: finalUrl });
             await new Promise((r) => setTimeout(r, 600));
           }
@@ -193,6 +199,8 @@ async function dispatch(job: Job) {
       throw Error('网页正在生成回复');
     }
     if (remoteId && status.remoteId !== remoteId) {
+      // Allow time if a reused tab was just navigated to `remoteId` via chrome.tabs.update()
+      if (i < 25) continue;
       throw Error('网页会话已变化，请检查对应标签页');
     }
     // Wait if chrome.tabs.update() to blank new chat is still mid-navigation

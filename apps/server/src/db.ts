@@ -23,12 +23,32 @@ sqlite.pragma('journal_mode=WAL');
 export const db = drizzle(sqlite);
 sqlite.exec(readFileSync(new URL('schema.sql', import.meta.url), 'utf8'));
 
-// Safe additive migration for existing SQLite databases created before model tracking
+// Safe additive migrations for existing SQLite databases
 for (const tbl of ['messages', 'side_chat_messages'] as const) {
   const cols = sqlite.prepare(`PRAGMA table_info(${tbl})`).all() as { name: string }[];
   if (!cols.some((c) => c.name === 'model')) {
     sqlite.exec(`ALTER TABLE ${tbl} ADD COLUMN model TEXT`);
   }
+}
+
+const msgCols = sqlite.prepare('PRAGMA table_info(messages)').all() as { name: string }[];
+const addedFromSideCol = !msgCols.some((c) => c.name === 'from_side_chat');
+if (addedFromSideCol) {
+  sqlite.exec('ALTER TABLE messages ADD COLUMN from_side_chat INTEGER NOT NULL DEFAULT 0');
+}
+if (!msgCols.some((c) => c.name === 'side_group_id')) {
+  sqlite.exec('ALTER TABLE messages ADD COLUMN side_group_id TEXT');
+}
+
+const sideCtxCols = sqlite.prepare('PRAGMA table_info(side_context)').all() as { name: string }[];
+if (!sideCtxCols.some((c) => c.name === 'provider')) {
+  sqlite.exec('ALTER TABLE side_context ADD COLUMN provider TEXT');
+}
+if (!sideCtxCols.some((c) => c.name === 'remote_id')) {
+  sqlite.exec('ALTER TABLE side_context ADD COLUMN remote_id TEXT');
+}
+if (!sideCtxCols.some((c) => c.name === 'side_group_id')) {
+  sqlite.exec('ALTER TABLE side_context ADD COLUMN side_group_id TEXT');
 }
 
 export function addMessage(
@@ -39,12 +59,61 @@ export function addMessage(
   const id = m.id ?? crypto.randomUUID();
   db.run(sql`INSERT INTO messages(
     id,thread_id,role,provider,model,raw_content,edited_content,
-    included_in_context,visual_widget_json,annotations_json,sort_order,created_at
+    included_in_context,from_side_chat,side_group_id,visual_widget_json,annotations_json,sort_order,created_at
   ) VALUES (${id},${threadId},${m.role},${m.provider ?? null},${m.model ?? null},
     ${m.rawContent},${m.editedContent ?? null},${Number(m.includedInContext ?? true)},
+    ${Number(!!m.fromSideChat)},${m.sideGroupId ?? null},
     ${JSON.stringify(m.visualWidget) ?? null},${JSON.stringify(m.annotations) ?? null},
     (SELECT coalesce(max(sort_order),-1)+1 FROM messages WHERE thread_id=${threadId}),${at})`);
   return id;
+}
+
+// One-time backfill: archive any existing side_chat_messages into folded main-thread messages so nothing is lost
+if (addedFromSideCol) {
+  const existingSide = sqlite
+    .prepare(
+      'SELECT id, thread_id, role, provider, model, content, quote_json, created_at FROM side_chat_messages ORDER BY thread_id, created_at, rowid'
+    )
+    .all() as {
+    id: string;
+    thread_id: string;
+    role: 'user' | 'assistant';
+    provider: MessageNode['provider'] | null;
+    model: string | null;
+    content: string;
+    quote_json: string | null;
+    created_at: number;
+  }[];
+  if (existingSide.length) {
+    const groups = new Map<string, string>();
+    db.transaction(() => {
+      for (const s of existingSide) {
+        let groupId = groups.get(s.thread_id);
+        if (!groupId) {
+          groupId = crypto.randomUUID();
+          groups.set(s.thread_id, groupId);
+          db.run(
+            sql`UPDATE side_context SET side_group_id=${groupId} WHERE thread_id=${s.thread_id} AND side_group_id IS NULL`
+          );
+        }
+        const quote = s.quote_json ? (JSON.parse(s.quote_json) as { text: string }) : null;
+        const rawContent = quote ? `> 「${quote.text}」\n\n${s.content}` : s.content;
+        addMessage(
+          s.thread_id,
+          {
+            role: s.role,
+            provider: s.provider ?? undefined,
+            model: s.model ?? undefined,
+            rawContent,
+            includedInContext: false,
+            fromSideChat: true,
+            sideGroupId: groupId,
+          },
+          s.created_at
+        );
+      }
+    });
+  }
 }
 
 export function saveFigures(
@@ -112,7 +181,26 @@ if (!sqlite.pragma('user_version', { simple: true }))
         }
         createThread(t.sectionId, t.title, t.id, time(t.messages.at(-1)?.timestamp), t.pinned);
         for (const m of t.messages) addMessage(t.id, m, time(m.timestamp));
-        for (const turn of t.sideChatMessages ?? []) addSide(t.id, turn, time(turn.timestamp));
+        if (t.sideChatMessages?.length) {
+          const seedGroup = crypto.randomUUID();
+          for (const turn of t.sideChatMessages) {
+            const at = time(turn.timestamp);
+            addSide(t.id, turn, at);
+            addMessage(
+              t.id,
+              {
+                role: turn.role,
+                provider: turn.provider,
+                model: turn.model,
+                rawContent: turn.quote ? `> 「${turn.quote.text}」\n\n${turn.content}` : turn.content,
+                includedInContext: false,
+                fromSideChat: true,
+                sideGroupId: seedGroup,
+              },
+              at
+            );
+          }
+        }
         // Example remote URLs are placeholders. Never navigate to them.
         if (t.messages.some((m) => !m.includedInContext || m.editedContent !== null))
           db.run(sql`UPDATE threads SET sync_strategy='clean_reseed' WHERE id=${t.id}`);
@@ -130,7 +218,8 @@ export function messages(threadId?: string, onlyInContext = false) {
       sql`
     SELECT id,(SELECT id FROM message_figures WHERE message_id=messages.id) figureSetId,
       thread_id threadId,role,provider,model,raw_content rawContent,edited_content editedContent,
-      included_in_context includedInContext,visual_widget_json widget,annotations_json notes,created_at at
+      included_in_context includedInContext,from_side_chat fromSideChat,side_group_id sideGroupId,
+      visual_widget_json widget,annotations_json notes,created_at at
     FROM messages WHERE ${threadId ? sql`thread_id=${threadId}` : sql`1`}
     ${onlyInContext ? sql`AND included_in_context=1` : sql``} ORDER BY thread_id,sort_order`
     )
@@ -141,6 +230,8 @@ export function messages(threadId?: string, onlyInContext = false) {
           provider: m.provider ?? undefined,
           model: m.model ?? undefined,
           includedInContext: !!m.includedInContext,
+          fromSideChat: !!m.fromSideChat,
+          sideGroupId: m.sideGroupId ?? undefined,
           timestamp: clock(at),
           visualWidget: widget ? JSON.parse(widget) : undefined,
           annotations: notes ? JSON.parse(notes) : undefined,

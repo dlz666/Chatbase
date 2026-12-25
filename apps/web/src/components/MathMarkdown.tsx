@@ -88,7 +88,7 @@ function renderInlineFormatting(
       return;
     }
 
-    part = part.replace(/\\([.\\*_[\]#~>+-])/g, '$1');
+    part = part.replace(/\\([.\\*_[\]#~>+=|-])/g, '$1');
     // Handle **bold** and `code`
     const tokens = part.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
     tokens.forEach((tok, tIdx) => {

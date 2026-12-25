@@ -10,18 +10,157 @@ md.addRule('details', {
   replacement: (_, el) => '\n\n' + (el as Element).getAttribute('data-chatbase-details') + '\n\n',
 });
 
-// Extract raw LaTeX from KaTeX / MathML annotations BEFORE stripping aria-hidden visual spans
+function cleanTexDelimiters(raw: string): string {
+  let s = raw.trim();
+  if (s.startsWith('$$') && s.endsWith('$$') && s.length > 4) s = s.slice(2, -2).trim();
+  else if (s.startsWith('$') && s.endsWith('$') && s.length > 2) s = s.slice(1, -1).trim();
+  else if (s.startsWith('\\(') && s.endsWith('\\)')) s = s.slice(2, -2).trim();
+  else if (s.startsWith('\\[') && s.endsWith('\\]')) s = s.slice(2, -2).trim();
+  return s;
+}
+
+function parseEm(val?: string | null): number | null {
+  if (!val) return null;
+  const m = val.match(/(-?\d+(?:\.\d+)?)em/);
+  return m ? Number(m[1]) : null;
+}
+
+function reconstructKatexNode(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return (node.textContent ?? '').replace(/\u200b/g, '').replace(/\u2212/g, '-');
+  }
+  if (!(node instanceof Element)) return '';
+
+  const cl = node.classList;
+  if (
+    cl.contains('katex-mathml') ||
+    cl.contains('strut') ||
+    cl.contains('pstrut') ||
+    cl.contains('vlist-s') ||
+    cl.contains('nulldelimiter') ||
+    cl.contains('frac-line') ||
+    cl.contains('hide-tail') ||
+    node.tagName.toLowerCase() === 'svg'
+  ) {
+    return '';
+  }
+
+  if (cl.contains('mfrac')) {
+    const vlist =
+      node.querySelector(':scope > .vlist-t > .vlist-r > .vlist') ?? node.querySelector('.vlist');
+    if (vlist) {
+      const layers = Array.from(vlist.children)
+        .filter((child) => !child.querySelector(':scope > .frac-line'))
+        .map((child) => ({
+          top: parseEm((child as HTMLElement).style?.top) ?? 0,
+          text: Array.from(child.childNodes).map(reconstructKatexNode).join('').trim(),
+        }))
+        .filter((l) => l.text.length > 0)
+        .sort((a, b) => a.top - b.top);
+      if (layers.length >= 2) {
+        return `\\frac{${layers[0].text}}{${layers[layers.length - 1].text}}`;
+      }
+    }
+  }
+
+  if (cl.contains('msupsub')) {
+    const vlist =
+      node.querySelector(':scope > .vlist-t > .vlist-r > .vlist') ?? node.querySelector('.vlist');
+    if (vlist) {
+      let sub = '';
+      let sup = '';
+      for (const child of Array.from(vlist.children)) {
+        const text = Array.from(child.childNodes).map(reconstructKatexNode).join('').trim();
+        if (!text) continue;
+        const top = parseEm((child as HTMLElement).style?.top);
+        const pstrut = child.querySelector<HTMLElement>(':scope > .pstrut');
+        const pHeight = parseEm(pstrut?.style?.height) ?? 2.7;
+        const shift = top !== null ? pHeight + top : 0;
+        if (shift > 0.02) sub = text;
+        else sup = text;
+      }
+      return (sub ? `_{${sub}}` : '') + (sup ? `^{${sup}}` : '');
+    }
+  }
+
+  if (cl.contains('sqrt')) {
+    const rootIdx = node.querySelector(':scope > .root');
+    const body = node.querySelector('.svg-align');
+    const inner = body
+      ? Array.from(body.childNodes).map(reconstructKatexNode).join('').trim()
+      : '';
+    const n = rootIdx
+      ? Array.from(rootIdx.childNodes).map(reconstructKatexNode).join('').trim()
+      : '';
+    if (inner) return n ? `\\sqrt[${n}]{${inner}}` : `\\sqrt{${inner}}`;
+  }
+
+  if (cl.contains('mop')) {
+    const raw = Array.from(node.childNodes).map(reconstructKatexNode).join('').trim();
+    if (/^[a-zA-Z]+$/.test(raw)) return `\\operatorname{${raw}} `;
+    return raw;
+  }
+
+  if (cl.contains('mopen') && cl.contains('delimcenter')) {
+    const raw = Array.from(node.childNodes).map(reconstructKatexNode).join('').trim();
+    if (raw) return `\\left${raw}`;
+  }
+  if (cl.contains('mclose') && cl.contains('delimcenter')) {
+    const raw = Array.from(node.childNodes).map(reconstructKatexNode).join('').trim();
+    if (raw) return `\\right${raw}`;
+  }
+
+  if (cl.contains('text')) {
+    const raw = Array.from(node.childNodes).map(reconstructKatexNode).join('');
+    if (raw.trim()) return `\\text{${raw}}`;
+  }
+
+  return Array.from(node.childNodes).map(reconstructKatexNode).join('');
+}
+
+function extractTexSource(el: Element): string {
+  // Tier 1: Explicit source attributes (Gemini .math-inline[data-math] / .math-block[data-math], etc.)
+  const attr =
+    el.getAttribute('data-math') ||
+    el.getAttribute('data-latex') ||
+    el.getAttribute('data-tex');
+  if (attr && attr.trim()) return cleanTexDelimiters(attr);
+
+  // Tier 2: KaTeX / MathML <annotation>
+  const ann =
+    el.querySelector('annotation[encoding="application/x-tex"]') ?? el.querySelector('annotation');
+  if (ann?.textContent?.trim()) return cleanTexDelimiters(ann.textContent);
+
+  // Tier 3: Structural fallback for output:"html"-only KaTeX (e.g. inside Gemini <table-block>)
+  const htmlRoot = el.matches('.katex-html') ? el : el.querySelector('.katex-html') ?? el;
+  return reconstructKatexNode(htmlRoot).trim();
+}
+
+function isMathElement(node: Node): boolean {
+  if (!(node instanceof Element)) return false;
+  if (
+    (node.hasAttribute('data-math') && !!(node.getAttribute('data-math') || '').trim()) ||
+    (node.hasAttribute('data-latex') && !!(node.getAttribute('data-latex') || '').trim()) ||
+    (node.hasAttribute('data-tex') && !!(node.getAttribute('data-tex') || '').trim())
+  ) {
+    return true;
+  }
+  if (node.matches('.katex-display,.katex')) return true;
+  if (node.matches('math') && !!node.querySelector('annotation')) return true;
+  return false;
+}
+
+// Extract raw LaTeX from data-math, KaTeX/MathML annotations, or structural .katex-html fallback
 md.addRule('tex', {
-  filter: (node) =>
-    node instanceof Element &&
-    node.matches('.katex,.katex-display,math') &&
-    !!node.querySelector('annotation[encoding="application/x-tex"]'),
+  filter: isMathElement,
   replacement: (_, node) => {
     const el = node as Element;
-    const tex = el.querySelector('annotation[encoding="application/x-tex"]')!.textContent ?? '';
-    return el.matches('.katex-display,[display=block]')
-      ? '\n\n$$' + tex.trim() + '$$\n\n'
-      : '$' + tex.trim() + '$';
+    const tex = extractTexSource(el);
+    if (!tex) return '';
+    const isDisplay =
+      el.matches('.katex-display,.math-block,[display=block]') ||
+      !!el.querySelector('.katex-display,[display=block]');
+    return isDisplay ? '\n\n$$' + tex + '$$\n\n' : '$' + tex + '$';
   },
 });
 
@@ -54,6 +193,7 @@ md.addRule('gfmTable', {
         Array.from(cell.childNodes).forEach((n) => wrap.appendChild(n.cloneNode(true)));
         const cellMd = md
           .turndown(wrap)
+          .replace(/\$\$([\s\S]*?)\$\$/g, (_, tex) => '$' + tex.replace(/\r?\n+/g, ' ').trim() + '$')
           .replace(/\r?\n+/g, '<br>')
           .replace(/\|/g, '\\|')
           .trim();

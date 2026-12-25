@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads ON DELETE CASCADE,
   role TEXT NOT NULL CHECK(role IN ('user','assistant')), provider TEXT, model TEXT,
   raw_content TEXT NOT NULL, edited_content TEXT, included_in_context INTEGER NOT NULL DEFAULT 1,
+  from_side_chat INTEGER NOT NULL DEFAULT 0, side_group_id TEXT,
   visual_widget_json TEXT, annotations_json TEXT, sort_order INTEGER NOT NULL,
   created_at INTEGER NOT NULL, UNIQUE(thread_id, sort_order)
 );
@@ -31,7 +32,11 @@ CREATE TABLE IF NOT EXISTS message_figures (
   figures TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS side_context (
-  thread_id TEXT PRIMARY KEY REFERENCES threads ON DELETE CASCADE, snapshot TEXT NOT NULL
+  thread_id TEXT PRIMARY KEY REFERENCES threads ON DELETE CASCADE,
+  snapshot TEXT NOT NULL,
+  provider TEXT,
+  remote_id TEXT,
+  side_group_id TEXT
 );
 CREATE TABLE IF NOT EXISTS side_chat_messages (
   id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads ON DELETE CASCADE,
