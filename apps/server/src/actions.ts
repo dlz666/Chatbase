@@ -2,7 +2,8 @@ import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { tools, id, thread } from '../../../shared/tools.ts';
 import { isBusy, markEdit, reseed } from './syncEngine.ts';
-import { db, createThread, courseFor, messages, search, state, sideTurns, addMessage } from './db.ts';
+import { attachmentNames, listMaterials, saveMaterial } from './materials.ts';
+import { db, createThread, threadLocation, messages, search, state, sideTurns, addMessage } from './db.ts';
 
 const table = { course: sql`courses`, chapter: sql`chapters`, section: sql`sections`, thread: sql`threads` };
 const node = z.object({ kind: z.enum(['course', 'chapter', 'section', 'thread']), id });
@@ -38,14 +39,34 @@ export function action(name: string, data: unknown): unknown {
       return row ? JSON.parse(row.figures) : [];
     }
     case 'state':
-      return state();
+      return { ...state(), materials: listMaterials() };
+    case 'save_material':
+      return saveMaterial(data);
+    case 'set_history_sync': {
+      const { threadId, enabled } = z.object({ ...thread, enabled: z.boolean() }).parse(data);
+      if (!db.run(sql`UPDATE chatgpt_history SET auto_sync=${+enabled} WHERE thread_id=${threadId}`).changes)
+        throw Error('请先导入此对话');
+      return { id: threadId };
+    }
+    case 'delete_material': {
+      const { id } = z.object({ id: z.uuid() }).parse(data);
+      db.run(sql`DELETE FROM course_materials WHERE id=${id}`);
+      return { id };
+    }
     case 'list_course_tree': {
       const { includeUnfiled } = tools.list_course_tree.inputSchema.parse(data);
       const { courses, threads } = state();
-      const summaries = (sectionId: string | null) =>
-        threads.filter((t) => t.sectionId === sectionId).map(({ id, title, pinned, messages }) => ({ id, title, pinned, messageCount: messages.length }));
+      const byParent = Map.groupBy(threads, (t) => t.parentId);
+      const summaries = (parentId: string | null) =>
+        (byParent.get(parentId) ?? []).map(({ id, title, pinned, messages }) => ({ id, title, pinned, messageCount: messages.length }));
       return {
-        courses: courses.map((c) => ({ ...c, chapters: c.chapters.map((ch) => ({ ...ch, sections: ch.sections.map((s) => ({ ...s, threads: summaries(s.id) })) })) })),
+        courses: courses.map((c) => ({
+          ...c, threads: summaries(c.id),
+          chapters: c.chapters.map((ch) => ({
+            ...ch, threads: summaries(ch.id),
+            sections: ch.sections.map((s) => ({ ...s, threads: summaries(s.id) })),
+          })),
+        })),
         unfiled: includeUnfiled ? summaries(null) : undefined,
       };
     }
@@ -71,14 +92,19 @@ export function action(name: string, data: unknown): unknown {
     case 'move_node': {
       const { kind, id, targetParentId: p } = tools.move_node.inputSchema.parse(data);
       if (kind !== 'thread' && !p) throw Error('章节和小节需要父节点');
-      const assignment = kind === 'chapter' ? sql`course_id=${p}` : kind === 'section' ? sql`chapter_id=${p}` : sql`section_id=${p},course_id=${courseFor(p)}`;
+      let assignment;
+      if (kind === 'chapter') assignment = sql`course_id=${p}`;
+      else if (kind === 'section') assignment = sql`chapter_id=${p}`;
+      else {
+        const { courseId, chapterId, sectionId } = threadLocation(p);
+        assignment = sql`course_id=${courseId},chapter_id=${chapterId},section_id=${sectionId}`;
+      }
       if (!db.run(sql`UPDATE ${table[kind]} SET ${assignment} WHERE id=${id}`).changes) throw Error('节点不存在');
       return { id };
     }
     case 'delete': {
       const { kind, id } = node.parse(data);
       if (kind === 'thread' && (isBusy(id, true) || isBusy(id, false))) throw Error('请等待当前回复完成');
-      if (kind === 'course' && !db.get(sql`SELECT 1 FROM courses WHERE id!=${id}`)) throw Error('请至少保留一门课程');
       db.run(sql`DELETE FROM ${table[kind]} WHERE id=${id}`);
       return { id };
     }
@@ -94,8 +120,11 @@ export function action(name: string, data: unknown): unknown {
       return { id: threadId };
     }
     case 'create_thread': {
-      const { sectionId, title } = z.object({ sectionId: id.nullable(), title: id }).parse(data);
-      return { id: createThread(sectionId, title) };
+      const input = z.union([
+        z.object({ parentId: id.nullable(), title: id }),
+        z.object({ sectionId: id.nullable(), title: id }),
+      ]).parse(data);
+      return { id: createThread('parentId' in input ? input.parentId : input.sectionId, input.title) };
     }
     case 'set_message_context_flag': {
       const input = z
@@ -150,8 +179,8 @@ export function action(name: string, data: unknown): unknown {
       if (name === 'promote_side') {
         const turns = sideTurns(threadId);
         if (!turns.length) throw Error('旁路对话为空');
-        const row = db.get<{ section_id: string | null }>(sql`SELECT section_id FROM threads WHERE id=${threadId}`);
-        target = createThread(row.section_id, turns[0].content.slice(0, 24));
+        const row = db.get<{ parentId: string | null }>(sql`SELECT coalesce(section_id,chapter_id,course_id) parentId FROM threads WHERE id=${threadId}`);
+        target = createThread(row.parentId, turns[0].content.slice(0, 24));
         for (const m of turns)
           addMessage(target, { role: m.role, provider: m.provider, model: m.model, rawContent: m.quote ? `「${m.quote.text}」\n${m.content}` : m.content });
         reseed(target);
@@ -165,12 +194,12 @@ export function action(name: string, data: unknown): unknown {
       return { id: target };
     }
     case 'adopt': {
-      const { threadId, prompt, chosenContent, provider, model } = z
-        .object({ ...thread, prompt: id, chosenContent: id, provider: z.enum(['chatgpt-web', 'gemini-web', 'merged']), model: z.string().max(120).optional() })
+      const { threadId, prompt, chosenContent, provider, model, attachmentNames: names } = z
+        .object({ ...thread, prompt: id, attachmentNames, chosenContent: id, provider: z.enum(['chatgpt-web', 'gemini-web', 'merged']), model: z.string().max(120).optional() })
         .parse(data);
       requireThread(threadId);
       if (isBusy(threadId, false)) throw Error('请等待当前回复完成');
-      addMessage(threadId, { role: 'user', rawContent: prompt });
+      addMessage(threadId, { role: 'user', rawContent: prompt, attachmentNames: names });
       addMessage(threadId, { role: 'assistant', rawContent: chosenContent, provider, model });
       reseed(threadId);
       return { id: threadId };

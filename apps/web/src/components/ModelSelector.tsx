@@ -254,11 +254,12 @@ export const ModelSelector = React.memo(function ModelSelector({
             ? 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-active)] text-[var(--text-primary)] border-[var(--border-strong)]'
             : 'bg-white/[0.04] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
         }`}
-        title={`选择 ${PROVIDER_META[provider].shortLabel} 模型与思考等级`}
+        title={`选择 ${PROVIDER_META[provider].shortLabel} 模型与思考等级${prefix ? ' · ' + pillModel : ''}`}
       >
-        <span className="max-w-[110px] truncate font-medium">{pillTitle}</span>
+        {prefix && <span className="font-medium @[575px]:hidden">{prefix}</span>}
+        <span className={`max-w-[110px] truncate font-medium ${prefix ? 'hidden @[575px]:inline' : ''}`}>{pillTitle}</span>
         {thinkingLevel && (
-          <span className="text-[var(--text-muted)] font-normal shrink-0">
+          <span className={`text-[var(--text-muted)] font-normal shrink-0 ${prefix ? 'hidden @[575px]:inline' : ''}`}>
             {thinkingLevel.startsWith('Power ') ? 'Power' : thinkingLevel}
           </span>
         )}

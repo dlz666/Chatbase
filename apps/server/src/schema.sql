@@ -2,6 +2,10 @@ CREATE TABLE IF NOT EXISTS courses (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, subtitle TEXT NOT NULL DEFAULT '',
   sort_order INTEGER NOT NULL, created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS course_materials (
+  id TEXT PRIMARY KEY, course_id TEXT REFERENCES courses ON DELETE SET NULL,
+  name TEXT NOT NULL, mime TEXT NOT NULL, content BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS chapters (
   id TEXT PRIMARY KEY, course_id TEXT NOT NULL REFERENCES courses ON DELETE CASCADE,
   code TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, sort_order INTEGER NOT NULL
@@ -13,11 +17,16 @@ CREATE TABLE IF NOT EXISTS sections (
 );
 CREATE TABLE IF NOT EXISTS threads (
   id TEXT PRIMARY KEY, course_id TEXT REFERENCES courses ON DELETE SET NULL,
+  chapter_id TEXT REFERENCES chapters ON DELETE SET NULL,
   section_id TEXT REFERENCES sections ON DELETE SET NULL, title TEXT NOT NULL,
   pinned INTEGER NOT NULL DEFAULT 0, sync_strategy TEXT NOT NULL DEFAULT 'clean'
     CHECK(sync_strategy IN ('clean','implicit_patch','clean_reseed')),
   last_edit_diff_json TEXT, chatgpt_conv_id TEXT, gemini_conv_id TEXT, claude_conv_id TEXT,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chatgpt_history (
+  remote_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL UNIQUE REFERENCES threads ON DELETE CASCADE,
+  turn_keys TEXT NOT NULL, auto_sync INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads ON DELETE CASCADE,
@@ -65,6 +74,13 @@ CREATE TRIGGER IF NOT EXISTS thread_rename AFTER UPDATE OF title ON threads BEGI
 END;
 CREATE TRIGGER IF NOT EXISTS section_delete BEFORE DELETE ON sections BEGIN
   UPDATE threads SET course_id=NULL,section_id=NULL WHERE section_id=old.id;
+END;
+-- Only chats placed directly under a chapter store chapter_id.
+CREATE TRIGGER IF NOT EXISTS direct_chapter_delete BEFORE DELETE ON chapters BEGIN
+  UPDATE threads SET course_id=NULL,chapter_id=NULL WHERE chapter_id=old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS direct_chapter_move AFTER UPDATE OF course_id ON chapters BEGIN
+  UPDATE threads SET course_id=new.course_id WHERE chapter_id=new.id;
 END;
 CREATE TRIGGER IF NOT EXISTS chapter_move AFTER UPDATE OF course_id ON chapters BEGIN
   UPDATE threads SET course_id=new.course_id WHERE section_id IN

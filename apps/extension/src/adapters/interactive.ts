@@ -1,11 +1,13 @@
-import type { Figure } from '../../../../shared/bridge';
+import type { StaticFigure } from '../../../../shared/bridge';
+import { MAX_SNAPSHOTS } from '../../../../shared/snapshot';
+import { captureDiagram, type Reveal } from './diagram';
 
 const component = (el: Element) => el.getAttribute('data-d-component');
 const text = (el: Element) => el.textContent?.trim() ?? '';
 const expand =
-  /^(?:(?:自己做完后|点击|点此)?(?:展开|查看|显示)(?:参考|详细|完整)?(?:解析|解答|答案|步骤|提示|推导)|(?:show|reveal|view) (?:the )?(?:answer|solution|hint|explanation))$/i;
+  /^(?:(?:自己做完后|点击|点此)?(?:展开|查看|显示)(?:参考|详细|完整)?(?:解析|解答|答案(?:[与和及]解析)?|步骤|提示|推导)|(?:show|reveal|view) (?:the )?(?:answer|solution|hint|explanation))$/i;
 const collapse =
-  /^(?:(?:收起|隐藏)(?:参考|详细|完整)?(?:解析|解答|答案|步骤|提示|推导)?|(?:hide|collapse)(?: (?:the )?(?:answer|solution|hint|explanation))?)$/i;
+  /^(?:(?:收起|隐藏)(?:参考|详细|完整)?(?:解析|解答|答案(?:[与和及]解析)?|步骤|提示|推导)?|(?:hide|collapse)(?: (?:the )?(?:answer|solution|hint|explanation))?)$/i;
 const toggleSelector =
   ':scope > button[type=button]:is([data-d-component=pressable],[data-d-component=button])';
 type Markdown = (el: HTMLElement) => string;
@@ -32,12 +34,11 @@ function change(root: Element, act: () => void, ready: () => boolean) {
   });
 }
 
-// Only expand recognized local disclosures. Presets are read as numbers, never clicked.
-async function captureBlock(el: HTMLElement, markdown: Markdown, progress?: (n: number) => void) {
+// Retain searchable answers to known disclosures. Never sample sliders or press presets.
+async function disclosure(el: Element, markdown: Markdown, save: (anchor: string, reveal: Reveal) => string) {
   const isCard = component(el) === 'card';
   const button = () => el.querySelector<HTMLButtonElement>(toggleSelector);
   const first = button();
-  if (isCard && !first && !el.querySelector('[role=slider]')) return;
   const label = first ? text(first) : '';
   const open = collapse.test(label);
   const toggle =
@@ -45,8 +46,8 @@ async function captureBlock(el: HTMLElement, markdown: Markdown, progress?: (n: 
     !first.disabled &&
     !first.form &&
     ((expand.test(label) && !first.nextElementSibling) || (open && first.nextElementSibling));
-  if (!isCard && (!toggle || first.previousElementSibling)) return;
-  const split = toggle ? [...el.children].indexOf(first) : el.children.length;
+  if (!toggle || (!isCard && first.previousElementSibling)) return;
+  const split = [...el.children].indexOf(first);
   const section = (nodes: Element[]) => {
     const wrap = document.createElement('div');
     for (const node of nodes) wrap.append(node.cloneNode(true));
@@ -66,10 +67,8 @@ async function captureBlock(el: HTMLElement, markdown: Markdown, progress?: (n: 
         );
       }
     );
-  let details = '',
-    show = label;
   try {
-    if (toggle && (open || (await setOpen(true)))) {
+    if (open || (await setOpen(true))) {
       // The disclosure opens before React has filled the new SVG images.
       // Allow its render to settle, then wait for actual inline sources.
       await new Promise((resolve) => setTimeout(resolve, 120));
@@ -78,189 +77,170 @@ async function captureBlock(el: HTMLElement, markdown: Markdown, progress?: (n: 
           '[data-d-component=loading-block],img[data-d-component=svg]:not([src^="data:image/svg+xml"])'
         );
       if (!ready()) await change(el, () => {}, ready);
-      const content = section([...el.children].slice(split + 1));
-      if (content) details = content;
+      const details = section([...el.children].slice(split + 1));
+      const current = button();
+      if (details && current) {
+        const show = open ? (/^[a-z]/i.test(label) ? 'Show explanation' : '查看解析') : label;
+        const block = '<details><summary>' + show + '</summary>\n\n' + details + '\n\n</details>';
+        return save([main, block].filter(Boolean).join('\n\n'), { button: current, label: show });
+      }
     }
-    const figure =
-      isCard && el.querySelector('[role=slider]') ? await sample(el, split, progress) : undefined;
-    if (open && toggle && (await setOpen(false))) show = text(button()!);
-    const block =
-      details && expand.test(show)
-        ? '<details><summary>' + show + '</summary>\n\n' + details + '\n\n</details>'
-        : '';
-    const anchor = [main, block].filter(Boolean).join('\n\n');
-    if (!anchor || (!block && !figure)) return;
-    return { anchor, figure };
   } finally {
     const current = button();
-    if (toggle && el.isConnected && current && (open ? expand : collapse).test(text(current))) {
+    if (el.isConnected && current && (open ? expand : collapse).test(text(current))) {
       await setOpen(open);
     }
   }
 }
 
-function rowType(el: HTMLElement) {
-  switch (component(el)) {
-    case 'svg':
-      return 'svg';
-    case 'slider':
-      return 'slider';
-    case 'grid':
-      return 'grid';
-    case 'row':
-      return el.querySelector('button') ? 'presets' : 'row';
-    case 'divider':
-      return 'divider';
-    case 'title':
-      return el.hasAttribute('data-d-tabular-nums') ? 'result' : 'title';
-    case 'box':
-      if (el.querySelector('[style*="width:"]')) return 'bar';
-  }
-  return el.querySelector('annotation') ? 'math' : 'caption';
+const skip = 'pre,code,.katex,.katex-display,math,.sr-only,[hidden],[data-testid*="thought"],model-thoughts,' +
+  '.thoughts-container,[data-message-author-role=user],nav,footer,[role=toolbar],script,style,template';
+const visual = '[data-d-component=card],[data-d-component=grid],[data-d-component=row],' +
+  '[data-d-component=slider],[data-d-component=select],[data-d-component=segmented-control],' +
+  'canvas,iframe,figure,details,select,input[type=range],input[type=checkbox],input[type=radio],progress,meter,' +
+  '[role=slider],[role=radiogroup],[role=listbox],[role=tablist],[role=switch]';
+
+function painted(css: CSSStyleDeclaration) {
+  return css.backgroundColor !== 'rgba(0, 0, 0, 0)' || css.backgroundImage !== 'none' || css.boxShadow !== 'none' ||
+    [css.borderTopWidth, css.borderBottomWidth, css.borderLeftWidth, css.borderRightWidth].some(v => parseFloat(v) > 0);
 }
 
-function inline(el: Element) {
-  if (!el.querySelector('annotation')) return text(el);
-  const clone = el.cloneNode(true) as Element;
-  for (const math of clone.querySelectorAll('.katex')) {
-    const tex = math.querySelector('annotation');
-    if (tex) math.replaceWith('$' + text(tex) + '$');
-  }
-  return text(clone);
-}
-
-function cell(el: HTMLElement, type: string) {
-  switch (type) {
-    case 'svg':
-    case 'detail-svg':
-      return el.getAttribute('src') ?? '';
-    case 'slider':
-      return [...el.querySelectorAll('[data-mark]')].map(text).join('\n');
-    case 'row':
-    case 'presets':
-      return [...el.children].map(inline).filter(Boolean).join('\n');
-    case 'grid':
-      return [...el.children].map((item) => [...item.children].map(inline).join('\t')).join('\n');
-    case 'bar':
-      return el.querySelector<HTMLElement>('[style*="width:"]')?.style.width ?? '';
-    default:
-      return inline(el);
-  }
-}
-
-// A large path often stays identical across the entire range. Store its common
-// prefix only once, leaving each original image exactly recoverable.
-function compact(rows: string[], frames: Figure['frames']) {
-  return rows.map((type, i) => {
-    if (!type.endsWith('svg')) return '';
-    const base = frames[0].cells[i];
-    let n = base.length;
-    for (const frame of frames) {
-      const value = frame.cells[i];
-      let j = 0;
-      while (j < n && value[j] === base[j]) j++;
-      n = j;
-    }
-    for (const frame of frames) frame.cells[i] = frame.cells[i].slice(n);
-    return base.slice(0, n);
+function isVisual(el: Element, css: CSSStyleDeclaration, boundary: boolean) {
+  if (el.matches(visual) || el.shadowRoot) return true;
+  if (el.matches('button,[role=button]')) return !!text(el) && !el.matches('[data-testid*="action-button"]');
+  if (el.matches('svg')) return !el.closest('button') && el.getBoundingClientRect().width >= 36;
+  if (el.matches('hr,[data-d-component=divider],br')) return false;
+  if (painted(css)) return true;
+  // A single grid track around each list item or formula is a layout wrapper.
+  if (el.children.length > 1 && ((css.display.includes('grid') && css.gridTemplateColumns.includes(' ')) ||
+      (css.display.includes('flex') && !css.flexDirection.startsWith('column')))) return true;
+  if (boundary) return false;
+  if (el.parentElement && !el.matches('a,img') && css.color !== getComputedStyle(el.parentElement).color &&
+      text(el) && !el.querySelector('.markdown,[data-dil-response]')) return true;
+  return ['::before', '::after'].some(which => {
+    const pseudo = getComputedStyle(el, which);
+    return pseudo.content.startsWith('"') && (pseudo.content !== '""' || painted(pseudo));
   });
 }
 
-async function sample(card: HTMLElement, split: number, progress?: (n: number) => void) {
-  const sliders = card.querySelectorAll<HTMLElement>('[role=slider]');
-  if (sliders.length !== 1 || card.querySelector('input,textarea,form')) return;
-  const thumb = sliders[0];
-  const num = (key: string) => Number(thumb.getAttribute('aria-value' + key) ?? NaN);
-  const min = num('min'),
-    max = num('max'),
-    initial = num('now');
-  if (!(min < max && initial >= min && initial <= max)) return;
-  const elements = () =>
-    [...card.children].filter((e, i) => i < split || component(e) === 'svg') as HTMLElement[];
-  const rows = elements().map((el, i) => (i < split ? rowType(el) : 'detail-svg'));
-  if (!rows.includes('slider') || !rows.includes('svg')) return;
-  const frames: Figure['frames'] = [];
-  const image = () => card.querySelector('img[data-d-component=svg]')?.getAttribute('src');
-  const key = (key: string, waitImage = true) => {
-    const src = image(),
-      before = num('now');
-    return change(
-      card,
-      () =>
-        thumb.dispatchEvent(
-          new KeyboardEvent('keydown', {
-            key,
-            code: key,
-            bubbles: true,
-            cancelable: true,
-          })
-        ),
-      () => num('now') !== before && (!waitImage || image() !== src)
-    );
-  };
-  // The thumb updates before the SVG and labels. Do not store stale readings.
-  const until = performance.now() + 165000;
-  let budget = 24_000_000;
-  try {
-    do {
-      const cells = elements().map((el, i) => cell(el, rows[i]));
-      budget -= cells.join('').length;
-      if (
-        budget < 0 ||
-        cells.length !== rows.length ||
-        frames.length >= 512 ||
-        rows.some((r, i) => r.endsWith('svg') && !cells[i].startsWith('data:image/svg+xml'))
-      )
-        return;
-      const value = num('now');
-      frames.push({ value, cells });
-      if (frames.length === 1 || frames.length % 30 === 0) progress?.(frames.length);
-      if (frames.length === 2 && value > initial && (max - min) / (value - initial) > 511) return;
-      if (
-        !thumb.isConnected ||
-        performance.now() > until ||
-        !(await key(value === max ? 'Home' : 'ArrowRight'))
-      )
-        return;
-      if (value === max && num('now') !== min) return;
-    } while (num('now') !== initial);
-  } finally {
-    for (let i = 0; i < 64 && thumb.isConnected && num('now') !== initial; i++) {
-      const distance = initial - num('now');
-      const step = Math.abs(frames[1]?.value - initial);
-      const jump = step > 0 && Math.abs(distance) >= 10 * step;
-      if (
-        !(await key(
-          distance > 0 ? (jump ? 'PageUp' : 'ArrowRight') : jump ? 'PageDown' : 'ArrowLeft',
-          false
-        ))
-      )
-        break;
-    }
+// Promote inline runs, cells and list items as a unit. Replacing an individual
+// colored word with a block token breaks its sentence and Markdown numbering.
+function containerFor(el: Element, body: HTMLElement) {
+  const group = el.closest('table,[role=table],ul,ol,dl,blockquote,p,h1,h2,h3,h4,h5,h6,label');
+  if (group && body.contains(group)) el = group;
+  for (let p = el.parentElement; el !== body && p; p = p.parentElement) {
+    if (p.matches('table,[role=table],ul,ol,dl,blockquote')) el = p;
+    if (p === body) break;
   }
-  if (frames.length < 2) return;
-  frames.sort((a, b) => a.value - b.value);
-  const prefixes = compact(rows, frames);
-  return { rows, initial, frames, prefixes };
+  while (el !== body && el.parentElement && getComputedStyle(el).display.startsWith('inline')) {
+    const parent = el.parentElement;
+    if (parent === body && ![...parent.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent?.trim())
+        && ![...parent.children].every(c => getComputedStyle(c).display.startsWith('inline'))) break;
+    el = parent;
+  }
+  return el;
 }
 
-export async function captureInteractions(
-  root: HTMLElement,
-  markdown: Markdown,
-  progress?: (n: number) => void
-) {
-  const details = new Map<Element, string>();
-  const figures: Figure[] = [];
-  let budget = 4_000_000;
-  for (const el of root.querySelectorAll<HTMLElement>(
-    '[data-dil-response] > :is([data-d-component=box],[data-d-component=card])'
-  )) {
-    const result = await captureBlock(el, markdown, progress);
-    if (!result) continue;
-    const { anchor, figure } = result;
-    details.set(el, anchor);
-    if (figure && (budget -= JSON.stringify(figure).length) >= 0)
-      figures.push({ ...figure, anchor });
+function panels(bodies: HTMLElement[], disclosures: Map<Element, string>) {
+  const blocks = new Set<Element>();
+  const ancestors = new Set<Element>();
+  for (const el of disclosures.keys()) {
+    for (let p = el.parentElement; p; p = p.parentElement) ancestors.add(p);
   }
-  return { details, figures };
+  function visit(el: Element, body: HTMLElement) {
+    if (disclosures.has(el) || el.matches(skip)) return;
+    const css = getComputedStyle(el);
+    if (css.display === 'none' || css.visibility !== 'visible' || css.contentVisibility === 'hidden') return;
+    if (!ancestors.has(el) && css.display !== 'contents' && isVisual(el, css, el === body)) {
+      const block = containerFor(el, body);
+      if (!ancestors.has(block) && block.getBoundingClientRect().width) {
+        blocks.add(block);
+        return;
+      }
+    }
+    for (const child of el.children) {
+      visit(child, body);
+      if (blocks.has(el)) return;
+    }
+  }
+  for (const body of bodies) visit(body, body);
+  return blocks;
+}
+
+function panelMarkdown(el: Element, markdown: Markdown) {
+  const wrap = document.implementation.createHTMLDocument('').createElement('div');
+  const clone = wrap.ownerDocument.importNode(el, true);
+  wrap.append(clone);
+  // Keep control labels in searchable text even though ordinary turn actions
+  // are stripped by the Markdown converter.
+  const originals = [el, ...el.querySelectorAll('*')];
+  [clone, ...clone.querySelectorAll('*')].forEach((item, i) => {
+    const node = originals[i];
+    if (node.matches('iframe')) {
+      const frame = node as HTMLIFrameElement;
+      item.replaceWith(frame.contentDocument?.body?.innerText?.trim() || frame.title || '交互内容');
+    } else if (node.shadowRoot) {
+      const shadow = wrap.ownerDocument.createDocumentFragment();
+      for (const child of node.shadowRoot.childNodes) shadow.appendChild(wrap.ownerDocument.importNode(child, true));
+      const slots = node.shadowRoot.querySelectorAll('slot');
+      shadow.querySelectorAll('slot').forEach((slot, index) => {
+        slot.replaceWith(...slots[index].assignedNodes({flatten: true}).map(n => wrap.ownerDocument.importNode(n, true)));
+      });
+      item.replaceChildren(shadow);
+    }
+  });
+  for (const button of wrap.querySelectorAll('button')) button.replaceWith(...button.childNodes, ' ');
+  return markdown(wrap) || (el as HTMLElement).innerText?.trim() || el.getAttribute('aria-label') || '［图示］';
+}
+
+export async function captureInteractions(bodies: HTMLElement[], markdown: Markdown, tex: (node: Element) => string,
+  widgetFrame?: HTMLIFrameElement) {
+  const details = new Map<Element, string>();
+  // The original self-contained widget is rendered in its own sandbox.
+  if (widgetFrame) details.set(widgetFrame, '');
+  const pending = new Map<string, StaticFigure>();
+  const prefix = 'cb' + crypto.randomUUID().replaceAll('-', '') + 'fig';
+  let budget = 4_000_000;
+  function save(el: Element, anchor: string, reveal?: Reveal) {
+    if (pending.size >= MAX_SNAPSHOTS || anchor.length > 1_800_000 || anchor.length >= budget) return anchor;
+    try {
+      const figure = captureDiagram(el, anchor, tex, reveal, Math.min(2_500_000, budget - anchor.length));
+      if (!figure) return anchor;
+      const size = JSON.stringify(figure).length;
+      if (size > budget) return anchor;
+      budget -= size;
+      const token = prefix + pending.size + 'end';
+      pending.set(token, figure);
+      return token;
+    } catch {
+      return anchor;
+    }
+  }
+
+  for (const body of bodies) {
+    for (const el of [body, ...body.querySelectorAll('[data-d-component=card],[data-d-component=box],[data-d-component=row]')]) {
+      if (el.closest(skip) || !el.querySelector(toggleSelector) || !el.getClientRects().length) continue;
+      const result = await disclosure(el, markdown, (anchor, reveal) => save(el, anchor, reveal)).catch(() => undefined);
+      if (result) details.set(el, result);
+    }
+  }
+  for (const el of panels(bodies, details)) {
+    const anchor = panelMarkdown(el, markdown);
+    details.set(el, save(el, anchor));
+  }
+
+  // Locate blocks during Markdown conversion, including repeated text and
+  // captions which also appear in the prose. Never persist internal tokens.
+  function finish(raw: string) {
+    const figures: StaticFigure[] = [];
+    let delta = 0;
+    const content = raw.replace(new RegExp(prefix + '[0-9]+end', 'g'), (token, index) => {
+      const figure = pending.get(token)!;
+      figures.push({ ...figure, offset: index + delta });
+      delta += figure.anchor.length - token.length;
+      return figure.anchor;
+    });
+    return { content, figures, staticCards: figures.filter(f => f.staticControls).length };
+  }
+  return { details, finish };
 }

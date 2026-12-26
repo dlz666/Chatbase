@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ConversationThread, CourseNode } from './types/study';
+import type { CourseMaterial } from '../../../shared/bridge';
 
 export async function api<T = { id: string }>(name: string, input: unknown = {}): Promise<T> {
   const response = await fetch('http://127.0.0.1:4318/api/' + name, {
@@ -13,9 +14,9 @@ export async function api<T = { id: string }>(name: string, input: unknown = {})
 }
 
 export type Stream = { prompt: string; text: string; submitted: boolean };
-type State = { courses: CourseNode[]; threads: ConversationThread[] };
+type State = { courses: CourseNode[]; threads: ConversationThread[]; materials: CourseMaterial[] };
 export function useKnowledgeBase() {
-  const [data, setData] = useState<State>({ courses: [], threads: [] });
+  const [data, setData] = useState<State | null>(null);
   const [error, setError] = useState('');
   const [bridgeVersion, setBridgeVersion] = useState<string | null>(null);
   const [streams, setStreams] = useState<Record<string, Stream | undefined>>({});
@@ -71,7 +72,8 @@ export function useKnowledgeBase() {
     }
   }
   return {
-    ...data,
+    ...(data ?? { courses: [], threads: [], materials: [] }),
+    loaded: data !== null,
     streams,
     run,
     error,

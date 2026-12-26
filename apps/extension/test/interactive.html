@@ -51,10 +51,11 @@ try{
   await page.querySelector('img').decode();
   const {content,figures}=await site.recapture('interactive','问题');
   log.textContent=content.slice(-320)+'\n';
-  const f=figures[0];
-  log.textContent+=JSON.stringify({points:f?.frames.length,restored:slider.getAttribute('aria-valuenow'),safe:!unsafe});
+  const f=figures.find(value => 'html' in value);
+  log.textContent+=JSON.stringify({cards:figures.length,restored:slider.getAttribute('aria-valuenow'),safe:!unsafe});
   if (content.includes('<details><summary>自己做完后查看解析</summary>') && content.includes('这里是解答') && content.includes('$$a^2$$') &&
-    f?.frames.length===181 && f.frames.every(({value,cells},i)=>value===i && cells.at(-1)===String(i*i)) && slider.getAttribute('aria-valuenow')==='90' && !unsafe && !btn.nextElementSibling)
+    f?.html.includes('aria-valuenow="90"') && /aria-disabled="true"/.test(f.html) && f.staticControls &&
+    slider.getAttribute('aria-valuenow')==='90' && page.querySelector('img').src.includes(encodeURIComponent('<svg')) && !unsafe && !btn.nextElementSibling)
     log.textContent+=' PASS';
   else log.textContent+=' FAIL';
 } catch (e) { log.textContent=e.stack }

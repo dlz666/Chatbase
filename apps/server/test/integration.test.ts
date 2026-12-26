@@ -10,7 +10,7 @@ import type { Dispatch } from '../../../shared/bridge.ts';
 process.env.CHATBASE_DB = ':memory:';
 process.env.CHATBASE_PORT = '0';
 const { server } = await import('../src/index.ts');
-const { migration } = await import('../src/syncEngine.ts');
+const { migration, reconcileFigures } = await import('../src/syncEngine.ts');
 if (!server.listening) await once(server, 'listening');
 const host = '127.0.0.1:' + (server.address() as AddressInfo).port;
 async function api(name: string, input: object = {}) {
@@ -47,10 +47,24 @@ after(() => {
   server.close();
 });
 const jobs: Dispatch[] = [];
+const cacheIntro = 'Cache 保存近期访问的数据。一次读取可能命中缓存，也可能需要访问下一级存储。下面用两个计算器演示地址划分和平均访存时间的计算方法。';
+const source = {
+  remoteId: 'history-1', title: '原始标题', open: true,
+  keys: ['q1:a1'], turns: [{ question: '导入前的问题', answer: { content: '答案 $x^2$' } }],
+};
 bridge.on('message', (data) => {
   const job = JSON.parse(data.toString());
   jobs.push(job);
   const id = job.id;
+  if (job.type === 'OPEN_CHATGPT') {
+    bridge.send(JSON.stringify({ type: job.type, id }));
+    return;
+  }
+  if (job.type === 'HISTORY_LIST' || job.type === 'HISTORY_READ') {
+    const result = job.type === 'HISTORY_LIST' ? [source] : { ...source, turns: source.turns.slice(job.offset) };
+    bridge.send(JSON.stringify({ type: job.type, id, result }));
+    return;
+  }
   if (job.type === 'LIST_MODELS') {
     bridge.send(
       JSON.stringify({
@@ -107,6 +121,38 @@ bridge.on('message', (data) => {
     );
     return;
   }
+  if (job.type === 'DISPATCH' && job.text === 'generic static snapshot') {
+    const anchor = 'Status panel';
+    bridge.send(JSON.stringify({
+      type: 'COMPLETE', id, content: anchor,
+      figures: [{
+        anchor, staticControls: true,
+        layout: { kind: 'card', children: [
+          { kind: 'image', text: 'Panel image', media: 'data:image/svg+xml,' + 'x'.repeat(1200) },
+          { kind: 'slider', label: 'Level', value: '7', range: [0, 7, 10] },
+          { kind: 'options', options: [{ label: 'Quiet' }, { label: 'Active', selected: true }] },
+        ] },
+      }],
+    }));
+    return;
+  }
+  if (job.type === 'DISPATCH' && job.text === 'static HTML snapshot') {
+    const content = '概览\n\n电压 12.4 V\n\n结束';
+    bridge.send(JSON.stringify({
+      type: 'COMPLETE', id, content, remoteId: 'static-html-id', staticCards: 1,
+      figures: [{
+        anchor: '电压 12.4 V', offset: content.indexOf('电压'),
+        html: '<div><button disabled aria-disabled="true">当前选项</button><input type="range" value="7" disabled></div>',
+        width: 640, height: 320, staticControls: true,
+      }],
+    }));
+    return;
+  }
+  if (job.text === '讲讲cache') {
+    const body = job.type === 'CAPTURE' ? cacheIntro + '\n\n地址划分计算器\n\n平均访存时间' : '#### ChatGPT said:ChatGPT\n\n' + cacheIntro;
+    bridge.send(JSON.stringify({ id, type: 'COMPLETE', content: body, remoteId: 'cache-id', staticCards: 2 }));
+    return;
+  }
   if (job.type === 'CAPTURE') {
     const content = 'old result\n\n<details><summary>查看解析</summary>\n\n参考答案\n\n</details>';
     bridge.send(
@@ -115,7 +161,7 @@ bridge.on('message', (data) => {
         type: 'COMPLETE',
         remoteId: job.remoteId,
         content,
-        figures: [
+        figures: job.text === 'static fallback' ? [] : [
           {
             anchor: 'old result',
             initial: 0,
@@ -161,19 +207,52 @@ bridge.on('message', (data) => {
   );
 });
 
-test('seed, hierarchy integrity, search triggers and invalidation', async () => {
-  assert.equal((await api('state')).threads.length, 7);
-  assert.ok((await api('search_knowledge_base', { query: '磁矩' })).length);
+test('empty startup, hierarchy integrity, search triggers and invalidation', async () => {
+  assert.deepEqual(await api('state'), { courses: [], threads: [], materials: [] });
+  const { id: threadId } = await api('create_thread', { sectionId: null, title: '检索测试' });
+  const { addMessage } = await import('../src/db.ts');
+  addMessage(threadId, { role: 'user', rawContent: '向量 $\\vec{x}$' });
+  assert.ok((await api('search_knowledge_base', { query: '向量' })).length);
   assert.ok((await api('search_knowledge_base', { query: '\\vec' })).length);
   const folder = await api('create_folder', { level: 'course', title: 'test' });
-  const threadId = 'th-quick-1';
   await api('move_node', { kind: 'thread', id: threadId, targetParentId: folder.sectionId });
   await api('rename', { threadId, title: 'new_title' });
   assert.equal((await api('search_knowledge_base', { query: 'new_title' }))[0].threadId, threadId);
   await api('delete', { kind: 'course', id: folder.courseId });
   const tree = await api('list_course_tree', { includeUnfiled: true });
+  assert.deepEqual(tree.courses, []);
   assert.ok(tree.unfiled.some((t: { id: string }) => t.id === threadId));
   assert.ok(events.some((e) => e.type === 'STATE_INVALIDATED' && e.id === folder.sectionId));
+});
+
+test('direct chats follow their course or chapter until moved to another folder', async () => {
+  const { courseId, sectionId } = await api('create_folder', { level: 'course', title: '目录测试' });
+  const { id: destination } = await api('create_or_update_hierarchy', { level: 'course', title: '目标课程' });
+  const { id: chapterId } = await api('create_or_update_hierarchy', { level: 'chapter', parentId: courseId, title: '空章节' });
+  const courseChat = await api('create_thread', { parentId: courseId, title: '课程对话' });
+  const chapterChat = await api('create_thread', { parentId: chapterId, title: '章节对话' });
+  const tree = await api('list_course_tree', { includeUnfiled: true });
+  const course = tree.courses.find((c: { id: string }) => c.id === courseId);
+  assert.equal(course.threads[0].id, courseChat.id);
+  assert.equal(course.chapters.find((ch: { id: string }) => ch.id === chapterId).threads[0].id, chapterChat.id);
+  assert.ok(!tree.unfiled.some((t: { id: string }) => [courseChat.id, chapterChat.id].includes(t.id)));
+
+  const location = async (id: string) => {
+    const t = (await api('state')).threads.find((row: { id: string }) => row.id === id);
+    return [t.parentId, t.courseId, t.sectionId];
+  };
+  await api('move_node', { kind: 'chapter', id: chapterId, targetParentId: destination });
+  assert.deepEqual(await location(chapterChat.id), [chapterId, destination, null]);
+  await api('move_node', { kind: 'thread', id: courseChat.id, targetParentId: chapterId });
+  assert.deepEqual(await location(courseChat.id), [chapterId, destination, null]);
+  await api('move_node', { kind: 'thread', id: chapterChat.id, targetParentId: sectionId });
+  await api('delete', { kind: 'chapter', id: chapterId });
+  assert.deepEqual(await location(courseChat.id), [null, null, null]);
+  assert.deepEqual(await location(chapterChat.id), [sectionId, courseId, sectionId]);
+  await api('move_node', { kind: 'thread', id: chapterChat.id, targetParentId: courseId });
+  await api('delete', { kind: 'course', id: courseId });
+  assert.deepEqual(await location(chapterChat.id), [null, null, null]);
+  for (const chat of [courseChat, chapterChat]) await api('delete', { kind: 'thread', id: chat.id });
 });
 
 test('direct, patch, failed send, clean reseed, provider switch, side isolation and adoption', async () => {
@@ -305,6 +384,57 @@ test('refresh matches the last bound answer, keeps notes and never resends', asy
   assert.equal(jobs.length, prev + 1);
 });
 
+test('opening the original uses the saved ChatGPT binding without dispatching a message', async () => {
+  const { id: threadId } = await api('create_thread', { sectionId: null, title: '打开原对话' });
+  const before = jobs.length;
+  await assert.rejects(api('open_chatgpt', { threadId, remoteId: 'forged' }), /未关联/);
+  assert.equal(jobs.length, before);
+  await api('send', { threadId, provider: 'chatgpt-web', content: '绑定对话' });
+  const savedId = 'url-' + jobs.length;
+  assert.deepEqual(await api('open_chatgpt', { threadId, remoteId: 'forged' }), { opened: true });
+  assert.equal(jobs.length, before + 2);
+  const job = jobs.at(-1) as Dispatch & { type: string };
+  assert.equal(job.type, 'OPEN_CHATGPT');
+  assert.equal(job.provider, 'chatgpt-web');
+  assert.equal(job.remoteId, savedId);
+  assert.equal(job.text, undefined);
+  assert.equal((await api('get_thread_messages', { threadId })).length, 2);
+});
+
+test('a legacy truncated answer can be completed with static multi-slider cards', async () => {
+  const { id: threadId } = await api('create_thread', { sectionId: null, title: '讲讲cache' });
+  const links = async () => (await api('state')).threads.find((t: { id: string }) => t.id === threadId).originals;
+  assert.deepEqual(await links(), []);
+  await api('send', { threadId, provider: 'chatgpt-web', content: '讲讲cache' });
+  assert.deepEqual(await links(), [{ provider: 'chatgpt-web', url: 'https://chatgpt.com/c/cache-id' }]);
+  const messageId = (await api('get_thread_messages', { threadId }))[1].id;
+  const result = await api('recapture', { threadId, messageId });
+  assert.equal(result.staticCards, 2);
+  const turns = await api('get_thread_messages', { threadId });
+  assert.equal(turns.length, 2);
+  assert.equal(turns[1].id, messageId);
+  assert.ok(turns[1].rawContent.startsWith(cacheIntro));
+  assert.match(turns[1].rawContent, /平均访存时间/);
+  await api('send', { threadId, provider: 'gemini-web', content: '第二个平台' });
+  await api('send', { threadId, provider: 'claude-web', content: '第三个平台' });
+  assert.match((await links())[1].url, /^https:\/\/gemini\.google\.com\/app\/url-/);
+  assert.match((await links())[2].url, /^https:\/\/claude\.ai\/chat\/url-/);
+});
+
+test('static fallback preserves any previously saved figure at the same anchor', async () => {
+  const { id: threadId } = await api('create_thread', { sectionId: null, title: '保留交互图' });
+  await api('send', { threadId, provider: 'chatgpt-web', content: 'static fallback' });
+  const turns = () => api('get_thread_messages', { threadId });
+  const messageId = (await turns())[1].id;
+  const { saveFigures } = await import('../src/db.ts');
+  const fig = { anchor: 'old result', initial: 0, rows: ['slider', 'svg'], frames: [0, 1].map(value => ({value, cells: ['', 'data:image/svg+xml,' + value]})) };
+  saveFigures(messageId, [fig]);
+  await api('recapture', { threadId, messageId });
+  const updated = (await turns())[1];
+  assert.match(updated.rawContent, /参考答案/);
+  assert.deepEqual(await api('figures', { id: updated.figureSetId }), [fig]);
+});
+
 test('a stale slider capture does not overwrite a saved answer', async () => {
   const { id: threadId } = await api('create_thread', { sectionId: null, title: 'stale' });
   await api('send', { threadId, provider: 'chatgpt-web', content: 'stale' });
@@ -328,6 +458,109 @@ test('new conversation persists both linked SVGs without manual recapture', asyn
   assert.equal(fig.anchor, turn.rawContent);
   await api('delete', { kind: 'thread', id: threadId });
   assert.deepEqual(await api('figures', { id: turn.figureSetId }), []);
+});
+
+test('history bridge accepts bounded inline media and static control snapshots', async () => {
+  const { id: threadId } = await api('create_thread', { sectionId: null, title: 'generic snapshot' });
+  await api('send', { threadId, provider: 'chatgpt-web', content: 'generic static snapshot' });
+  const turn = (await api('get_thread_messages', { threadId })).at(-1);
+  const [figure] = await api('figures', { id: turn.figureSetId });
+  assert.ok(figure.layout.children[0].media.endsWith('x'.repeat(1200)));
+  assert.equal(figure.layout.children[1].range[1], 7);
+  assert.equal(figure.layout.children[2].options[1].selected, true);
+});
+
+test('history bridge persists inert full-component HTML snapshots at stable positions', async () => {
+  const { id: threadId } = await api('create_thread', { sectionId: null, title: 'static HTML' });
+  await api('send', { threadId, provider: 'chatgpt-web', content: 'static HTML snapshot' });
+  const turn = (await api('get_thread_messages', { threadId })).at(-1);
+  const [figure] = await api('figures', { id: turn.figureSetId });
+  assert.equal(figure.offset, turn.rawContent.indexOf(figure.anchor));
+  assert.match(figure.html, /aria-disabled="true"/);
+  assert.match(figure.html, /value="7"/);
+  assert.equal(figure.staticControls, true);
+});
+
+test('recapture coalesces fragments, retains repeated colors in order and rejects stale offsets', () => {
+  const block = (anchor: string, offset: number, color: string) => ({
+    anchor, offset, html: '<div style="background-color:' + color + '">' + anchor + '</div>',
+    width: 120, height: 36, staticControls: false,
+  });
+  const previous = 'A\nB\n重复\n重复';
+  const old = [block('A', 0, 'red'), block('B', 2, 'blue'), block('重复', 4, 'red'), block('重复', 7, 'blue')];
+  const merged = block('A\n选择\nB', 0, 'green');
+  const content = merged.anchor + '\n重复\n重复';
+  const last = block('重复', content.lastIndexOf('重复'), 'yellow');
+  assert.deepEqual(reconcileFigures(previous, old, content, [last, merged]),
+    [merged, block('重复', content.indexOf('重复'), 'red'), last]);
+  assert.throws(() => reconcileFigures(previous, old, content, [block('重复', 0, 'yellow')]), /不完整/);
+  assert.throws(() => reconcileFigures(previous, old, 'A\nB', []), /未能匹配/);
+});
+
+test('history import, continuation, incremental sync, local edits, conflicts and opt-out', async () => {
+  const { syncOpenHistory } = await import('../src/history.ts');
+  const { remoteId } = source;
+  const sync = () => api('import_chatgpt', { remoteId });
+  const start = jobs.length;
+  assert.equal((await api('chatgpt_history'))[0].threadId, undefined);
+  await assert.rejects(api('import_chatgpt', { remoteId: 'wrong-id' }), /网页分支/);
+  const { id: threadId, created, added } = await sync();
+  assert.ok(created && added === 1);
+  assert.equal((await sync()).added, 0);
+  assert.equal((await api('chatgpt_history'))[0].threadId, threadId);
+  assert.ok(jobs.slice(start).every((j) => (j as Dispatch & { type: string }).type.startsWith('HISTORY_')));
+  const records = () => api('get_thread_messages', { threadId });
+  const first = await records();
+  assert.equal(first.length, 2);
+  assert.equal(first[1].rawContent, '答案 $x^2$');
+  assert.equal((await api('search_knowledge_base', { query: '导入前的问题' }))[0].threadId, threadId);
+  const { sectionId } = await api('create_folder', { level: 'course', title: '历史导入' });
+  await api('move_node', { kind: 'thread', id: threadId, targetParentId: sectionId });
+  await api('rename', { threadId, title: '本地标题' });
+  await api('send', { threadId, provider: 'chatgpt-web', content: '本地续问' });
+  assert.equal(jobs.at(-1)?.remoteId, remoteId);
+  assert.equal(jobs.at(-1)?.text, '本地续问');
+  source.keys.push('q2:a2');
+  source.turns.push({ question: '本地续问', answer: { content: 'old result' } });
+  assert.equal((await sync()).added, 0);
+  await api('update_message_content', { threadId, messageId: first[1].id, editedContent: '我的注解' });
+  source.keys.push('q3:a3');
+  source.turns.push({ question: '网页追问', answer: { content: '网页新增' } });
+  const changed: string[] = [];
+  const check = () => syncOpenHistory((id) => changed.push(id));
+  await api('set_history_sync', { threadId, enabled: false });
+  await check();
+  assert.equal((await records()).length, 4);
+  await api('set_history_sync', { threadId, enabled: true });
+  source.open = false;
+  await check();
+  assert.equal((await records()).length, 4);
+  source.open = true;
+  await check();
+  await check();
+  assert.deepEqual(changed, [threadId]);
+  const row = (await api('state')).threads.find((t: { id: string }) => t.id === threadId);
+  assert.equal(row.messages.length, 6);
+  assert.equal(row.messages[1].editedContent, '我的注解');
+  assert.equal(row.messages[5].rawContent, '网页新增');
+  assert.equal(row.sectionId, sectionId);
+  assert.equal(row.title, '本地标题');
+  assert.equal(row.syncStrategy, 'clean_reseed');
+  source.keys[1] = 'q2:other';
+  await assert.rejects(sync(), /网页分支/);
+  assert.equal((await records()).length, 6);
+  await api('send', { threadId, provider: 'chatgpt-web', content: '编辑后重新建立会话' });
+  assert.equal(jobs.at(-1)?.remoteId, undefined);
+  const newRemoteId = 'url-' + jobs.length;
+  const beforeChecks = jobs.length;
+  await assert.rejects(sync(), /切换网页会话/);
+  await assert.rejects(api('import_chatgpt', { remoteId: newRemoteId }), /切换网页会话/);
+  await check();
+  assert.equal(jobs.length, beforeChecks);
+  assert.equal((await records()).length, 8);
+  await api('delete', { kind: 'thread', id: threadId });
+  await check();
+  assert.equal((await api('chatgpt_history'))[0].threadId, undefined);
 });
 
 test('context.md threshold includes wrapper', () => {
@@ -394,4 +627,39 @@ test('model discovery, selection, side-chat persistence and compare models', asy
   });
   assert.equal(compared.chatgptModel, 'Thinking');
   assert.equal(compared.geminiModel, '更深入的分析 高');
+});
+
+test('course files remain local until explicitly attached and cannot cross courses', async () => {
+  const { courseId, sectionId } = await api('create_folder', { level: 'course', title: '材料测试' });
+  const file = { courseId, name: '讲义.pdf', type: 'application/pdf', base64: Buffer.from([255, 0, 1, 128]).toString('base64') };
+  const start = jobs.length;
+  const { id } = await api('save_material', file);
+  const { id: threadId } = await api('create_thread', { sectionId, title: '材料' });
+  const materialIds = [id];
+  const message = { threadId, content: '阅读附件', provider: 'claude-web', materialIds };
+  const state = await api('state');
+  assert.deepEqual(state.materials[0], { id, courseId, name: file.name, size: 4 });
+  await assert.rejects(api('save_material', { ...file, base64: 'invalid' }));
+  const other = await api('create_folder', { level: 'course', title: '其他课程' });
+  const otherThread = await api('create_thread', { sectionId: other.sectionId, title: '其他对话' });
+  await assert.rejects(api('send', { ...message, threadId: otherThread.id }), /不属于当前课程/);
+  await assert.rejects(api('send', { ...message, side: true }), /旁路/);
+  await assert.rejects(api('send', { ...message, materialIds: [id, id] }), /同名/);
+  assert.equal(jobs.length, start);
+  const expected = [{ name: file.name, type: file.type, base64: file.base64 }];
+  await api('send', message);
+  assert.equal(jobs.at(-1)?.provider, 'claude-web');
+  assert.deepEqual(jobs.at(-1)?.attachments, expected);
+  await api('send', { ...message, materialIds: [], provider: 'gemini-web' });
+  assert.equal(jobs.at(-1)?.attachments, undefined);
+  assert.ok(!jobs.at(-1)?.text.includes(file.name));
+  const result = await api('compare', { threadId, content: '双端测试', materialIds });
+  assert.deepEqual(jobs.slice(-2).map((job) => job.attachments), [expected, expected]);
+  assert.deepEqual(result.attachmentNames, [file.name]);
+  await api('adopt', { threadId, ...result, chosenContent: result.geminiReply, provider: 'gemini-web' });
+  await api('delete_material', { id });
+  const turns = await api('get_thread_messages', { threadId });
+  assert.deepEqual(turns[0].attachmentNames, [file.name]);
+  assert.deepEqual(turns.at(-2).attachmentNames, [file.name]);
+  await assert.rejects(api('send', message), /已移除/);
 });

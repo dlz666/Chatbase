@@ -1,0 +1,141 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Chatbase · 采集和显示对照</title>
+<style>
+  body { overflow: auto !important; padding: 24px; }
+  main { display: flex; gap: 32px; align-items: start; flex-wrap: wrap; }
+  main > section { width: 540px; max-width: 100%; }
+  h1 { margin-bottom: 12px; font-weight: 650; }
+  #source, #local { background: #151a23; color: #e9effc; font: 16px/26px system-ui; }
+  #sample > * + * { margin-top: 16px; }
+  #sample .panel { border: 2px solid #526479; border-radius: 16px; padding: 18px; background: #222c3c; }
+  #sample .heading { display: flex; justify-content: space-between; font-size: 18px; font-weight: 650; }
+  #sample .status { color: #6ee7b7; font-size: 14px; }
+  #sample .status::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background:#34d399; margin-right: 6px; }
+  #sample .grid-cells { margin: 14px 0; display: grid; gap: 6px; grid-template-columns: repeat(4,minmax(0,1fr)); }
+  #sample .grid-cells > span { text-align: center; padding: 9px 0; background: #c7ddff; color: #133b80; border-radius: 6px; }
+  #sample .grid-cells > span:nth-child(n+3) { background: #ffe3a5; color: #813612; }
+  #sample .bar { height: 10px; border-radius: 8px; background: linear-gradient(90deg,#60a5fa 0% 55%,#fbbf24 55% 100%); }
+  #sample .legend { display:flex; gap: 24px; margin: 12px 0; }
+  #sample .legend b::before { content: "■ "; color: #60a5fa; }
+  #sample .legend b + b::before { color: #fbbf24; }
+  #sample .control { display: flex; gap: 12px; align-items: center; }
+  #sample button { padding: 3px 12px; background-color: #36475e; border-radius: 8px; }
+  #sample .note { color: #86efac; }
+  #sample mark { color: #fff; background-color: #875124; padding: 2px 4px; border-radius: 4px; }
+  #sample .dil { display: grid; }
+  #sample .divider { background: #516076; height: 1px; padding: 8px 0; background-clip: content-box; box-sizing:content-box; }
+  #local { --text-primary: #e9effc; }
+  #result { margin-top: 20px; white-space: pre-wrap; }
+</style>
+<main>
+  <section>
+    <h1>网页原文</h1>
+    <div id="source"><article id="sample" class="standard-markdown">
+      <p>缓存分区示例</p>
+      <section class="panel">
+        <div class="heading">当前分配<span class="status">运行中</span></div>
+        <div class="grid-cells"><span>00</span><span>01</span><span>10</span><span>11</span></div>
+        <div class="bar"></div>
+        <div class="legend"><b>数据区</b><b>索引区</b></div>
+        <div class="control"><span>容量</span><input type="range" min="0" max="100"><button type="button">重新计算</button></div>
+      </section>
+      <p>低于 <mark>75%</mark> 的部分为 <span class="note">可用空间</span>。</p>
+      <div class="divider"></div>
+      <p>相同标签</p>
+      <div class="dil"><div><p>相同标签</p></div></div>
+      <div style="background: #214133; border-left: 4px solid #6ee7b7; padding: 8px">相同标签</div>
+      <details><summary>查看公式</summary><div style="color:#ffcd66">索引 <span data-math="x^2">x²</span></div></details>
+    </article></div>
+  </section>
+  <section><h1>Chatbase</h1><div id="local"></div></section>
+</main>
+<pre id="result">正在检查</pre>
+<script type="module">
+  import React from 'react';
+  import { createRoot } from 'react-dom/client';
+  import '../src/index.css';
+  import { MessageBody } from '../src/components/InlineFigure';
+  import claude from '../../extension/src/adapters/claude.adapter';
+  import gemini from '../../extension/src/adapters/gemini.adapter';
+  import gpt from '../../extension/src/adapters/chatgpt.adapter';
+
+  const sample = document.querySelector('#sample'), local = document.querySelector('#local');
+  const result = document.querySelector('#result');
+  const check = (ok, name) => { if (!ok) throw Error(name); };
+  const wait = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  try {
+    let clicks = 0;
+    sample.querySelector('button').onclick = () => clicks++;
+    sample.querySelector('input').value = 64;
+    const { figures, content } = await claude.capture(sample);
+    check(figures.every(f => content.startsWith(f.anchor, f.offset)), '快照定位');
+    check(content.includes('重新计算') && content.includes('$x^2$') && content.includes('索引区'), '可搜索文字');
+    check(content.match(/相同标签/g).length === 3 && figures.filter(f => f.anchor === '相同标签').length === 1, '重复标签');
+    const request = window.fetch;
+    window.fetch = (url, options) => url.endsWith('/api/figures') ? Promise.resolve(Response.json(figures)) : request(url, options);
+    createRoot(local).render(React.createElement(MessageBody, { content, figureSetId: 'test' }));
+    for (let i=0; i<50 && !local.querySelector('button'); i++) await wait();
+    await wait();
+    window.fetch = request;
+    const panel = local.querySelector('.study-static-content > section');
+    check(panel && local.querySelector('button').disabled && local.querySelector('input').value === '64' && !clicks, '静态控件');
+    const compare = (left, right, props) => {
+      for (const prop of props) check(getComputedStyle(left)[prop] === getComputedStyle(right)[prop],
+        prop + ' ' + getComputedStyle(left)[prop] + ' ' + getComputedStyle(right)[prop]);
+    };
+    compare(sample.querySelector('.panel'), panel, ['width','height','color','backgroundColor','padding','borderLeft','borderRadius']);
+    compare(sample.querySelector('.grid-cells'), panel.children[1], ['display','gridTemplateColumns','gap']);
+    compare(sample.querySelector('.bar'), panel.children[2], ['backgroundImage','height']);
+    compare(sample.querySelector('mark'), local.querySelector('mark'), ['color','backgroundColor']);
+    check(panel.querySelector('span > span').style.backgroundColor === 'rgb(52, 211, 153)', '伪元素色点');
+    check(local.querySelector('.study-static-content').style.backgroundColor === 'rgb(21, 26, 35)', '深色背景');
+    check(!local.querySelector('details').open && local.querySelector('.katex'), '可折叠解析和公式');
+    local.querySelector('summary').click();
+    await wait();
+    check(local.querySelector('details').open && local.querySelector('details').getBoundingClientRect().height > 30, '展开详情');
+    local.querySelector('summary').click();
+    local.style.width = '400px';
+    await wait();
+    check(Math.abs(panel.getBoundingClientRect().width - 400) < 1, '窄屏等比缩放');
+    local.style.width = '';
+
+    const fixture = document.createElement('article');
+    document.body.append(fixture);
+    fixture.innerHTML = '<message-content>开头<div class="markdown"><ol>' +
+      '<li><span style="display:inline-grid"><span>正文</span></span></li>'.repeat(80) +
+      '</ol></div><aside style="background:#ddd">尾部卡片<img alt="不可用图片"></aside></message-content>';
+    const imported = await gemini.capture(fixture);
+    check(imported.figures.length === 1 && imported.figures[0].html.includes('尾部卡片') &&
+      imported.content.startsWith('开头') && imported.content.match(/正文/g).length === 80, '长列表和不可读取图片');
+    fixture.innerHTML = '<div data-response-body><p>前文</p><div data-dil-response><div data-d-component="card">' +
+      '<span>题干</span><div data-d-component="box"><button type="button" data-d-component="button">查看解析</button></div>' +
+      '<p style="background:#def">题后文字</p></div></div><p>结尾</p></div>';
+    const toggle = fixture.querySelector('button');
+    toggle.onclick = () => {
+      if (toggle.nextElementSibling) { toggle.nextElementSibling.remove(); toggle.textContent = '查看解析'; }
+      else { toggle.insertAdjacentHTML('afterend','<p style="background:#fc7">彩色解答</p>'); toggle.textContent = '收起解析'; }
+    };
+    const answer = await gpt.capture(fixture);
+    check(/前文.*题干.*彩色解答.*题后文字.*结尾/s.test(answer.content) && !toggle.nextElementSibling &&
+      answer.figures.some(f => f.html.includes('rgb(255, 204, 119)')), '嵌套折叠解析和后续正文');
+    fixture.innerHTML = '<div class="markdown">前文</div><section style="background: #345">' +
+      '<span data-math="1+5\\\\%\\\\times 50=3.50">计算</span><x-badge style="display:block">标签</x-badge>' +
+      '<iframe title="卡片"></iframe></section><div class="markdown">后文</div>';
+    fixture.querySelector('x-badge').attachShadow({mode:'open'}).innerHTML =
+      '<span style="color:#fed">内部<slot></slot></span>';
+    const frame = fixture.querySelector('iframe');
+    const loaded = new Promise(resolve => frame.onload = resolve);
+    frame.srcdoc = '<b style="color:#f90">嵌入内容</b>';
+    await loaded;
+    const embedded = await gpt.capture(fixture);
+    check(/前文.*内部标签.*嵌入内容.*后文/s.test(embedded.content) &&
+      embedded.content.includes('1+5\\%\\times 50=3.50') && embedded.figures.length === 1 &&
+      embedded.figures[0].html.includes('rgb(255, 153, 0)') && !embedded.figures[0].html.includes('<iframe'), '嵌入内容和公式转义');
+    fixture.innerHTML = '<div class="markdown">' + '<p style="background-color:#fed">数字</p>'.repeat(80) + '</div>';
+    const many = await gpt.capture(fixture);
+    check(many.figures.length === 80 && new Set(many.figures.map(f => f.offset)).size === 80, '长回复的重复色块');
+    fixture.remove();
+    result.textContent = 'PASS · ' + figures.length + ' 个可定位快照';
+  } catch (e) { result.textContent = 'FAIL ' + e.stack; }
+</script>

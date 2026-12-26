@@ -57,13 +57,12 @@ page.querySelector('form').onsubmit=e=>{
 const fail=msg=>log.textContent='FAIL '+msg;
 await gpt.submitPrompt({text:'角度'},()=>gpt.observeAssistantResponse(()=>confirmed=true,v=>content=v,()=>{},(_,figures)=>{
   try{
-    const f=figures[0], detail=f.rows.indexOf('detail-svg'),primary=f.rows.indexOf('svg');
-    const exact=f.frames.every(({value,cells},i)=>value===i&&f.prefixes[primary]+cells[primary]===image(i,'main')&&
-      f.prefixes[detail]+cells[detail]===image(i,'detail')&&cells[f.rows.indexOf('grid')]==='角度\t'+i+'°');
-    const ok=confirmed&&sends===1&&!extra&&exact&&f.frames.length===361&&content.includes(f.anchor)&&content.includes('<summary>查看解析</summary>')&&
-      f.frames[60].cells[f.rows.indexOf('presets')]==='0°\n180°'&&f.frames[60].cells[f.rows.indexOf('math')]==='$x=60$'&&
+    const f=figures[0];
+    const exact=f.html.includes(image(60,'main')) && f.html.includes(image(60,'detail')) && f.html.includes('60°');
+    const ok=confirmed&&sends===1&&!extra&&exact&&f.staticControls&&content.startsWith(f.anchor,f.offset)&&content.includes('<summary>查看解析</summary>')&&
+      f.html.includes('180°')&&f.html.includes('data-tex="x=60"')&&content.includes('$x=60$')&&
       !content.includes('正在保存')&&page.querySelector('[role=slider]').getAttribute('aria-valuenow')==='60'&&page.querySelector('button[data-d-component=pressable]').textContent==='查看解析';
-    log.textContent=(ok?'PASS ':'FAIL ')+JSON.stringify({confirmed,sends,extra,exact,count:f.frames.length,rows:f.rows,bytes:JSON.stringify(f).length,math:f.frames[60].cells[f.rows.indexOf('math')]});
+    log.textContent=(ok?'PASS ':'FAIL ')+JSON.stringify({confirmed,sends,extra,exact,count:figures.length,bytes:JSON.stringify(f).length});
   }catch(e){fail(e.message)}
 },fail)).catch(e=>fail(e.message));
 </script>

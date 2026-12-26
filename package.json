@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "pnpm --parallel --filter @chatbase/web --filter @chatbase/server dev",
     "build": "pnpm -r build",
-    "test": "pnpm --filter chatbase-mcp build && node --test apps/server/test/*.test.ts packages/mcp-server/test/*.test.ts"
+    "test": "pnpm --filter chatbase-mcp build && node --test apps/extension/test/*.test.ts apps/server/test/*.test.ts packages/mcp-server/test/*.test.ts"
   },
   "dependencies": { "zod": "^4.1.12" },
   "devDependencies": { "typescript": "^5.9.3", "@types/node": "^24", "esbuild": "^0.25.12" },

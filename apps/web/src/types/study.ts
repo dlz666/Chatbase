@@ -27,6 +27,7 @@ export interface MessageNode {
   provider?: AIProviderId;
   model?: string;
   rawContent: string;
+  attachmentNames?: string[];
   editedContent: string | null;
   editSummary?: string;
   includedInContext: boolean;
@@ -43,6 +44,8 @@ export type TimeBucket = '今天' | '昨天' | '本周早些时候';
 
 export interface ConversationThread {
   id: string;
+  /** Immediate parent (course, chapter or section), null for unfiled chats. */
+  parentId: string | null;
   courseId: string | null;
   sectionId: string | null;
   title: string;
@@ -52,6 +55,7 @@ export interface ConversationThread {
   syncStrategy: SyncStrategy;
   remoteSessionLabel?: string;
   hasChatGPTSession?: boolean;
+  originals?: { provider: import('../../../../shared/bridge.ts').Provider; url: string }[];
   messages: MessageNode[];
   sideChatMessages?: SideChatTurn[];
 }

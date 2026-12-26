@@ -84,6 +84,30 @@ body,
   );
 }
 
+aside [data-dragging] {
+  opacity: 0.45;
+}
+
+aside [data-drop="inside"] {
+  background: var(--bg-sidebar-active);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  color: var(--text-primary);
+}
+
+aside [data-drop="before"]::before,
+aside [data-drop="after"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 6px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--text-muted);
+  pointer-events: none;
+}
+
+aside [data-drop="before"]::before { top: -2px; }
+aside [data-drop="after"]::after { bottom: -2px; }
+
 /* Subtle native desktop scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

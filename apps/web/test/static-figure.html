@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Static component snapshot check</title>
+<div id="root"></div>
+<pre id="result">running</pre>
+<script type="module">
+  import React from 'react';
+  import { createRoot } from 'react-dom/client';
+  import { StaticFigureView } from '../src/components/InlineFigure';
+
+  let clicked = 0;
+  window.__snapshotClicked = () => clicked++;
+  const html = '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;width:480px;padding:16px;background-color:rgb(35,35,40);color:rgb(240,240,240)">' +
+    '<h2 style="grid-column:span 2">Cache calculator</h2>' +
+    '<div style="padding:8px;background-color:rgb(60,60,68)">Voltage<strong>12.4 V</strong></div>' +
+    '<label>Output limit<input aria-label="Output limit" type="range" min="0" max="24" value="18"></label>' +
+    '<button onclick="window.__snapshotClicked()">Selected mode</button>' +
+    '<scr' + 'ipt>window.__snapshotClicked()</scr' + 'ipt><img src="https://example.com/external.svg">' +
+    '<div style="background-image:url(https://example.com/track)">Saved value</div>' +
+    '</div>';
+  createRoot(document.querySelector('#root')).render(React.createElement(StaticFigureView, { figure: {
+    anchor: 'Cache calculator', html, width: 480, height: 230, staticControls: true
+  }}));
+  const root = document.querySelector('#root');
+  const validate = () => {
+    const button = document.querySelector('button');
+    if (!button) return;
+    button.click();
+    const slider = document.querySelector('input[type=range]');
+    const externalImage = [...document.images].some(image => image.getAttribute('src')?.startsWith('https:'));
+    const unsafeStyle = [...document.querySelectorAll('[style]')].some(node => node.getAttribute('style')?.includes('example.com'));
+    const ok = button.disabled && button.getAttribute('onclick') === null && slider.disabled &&
+      slider.value === '18' && !externalImage && !unsafeStyle && clicked === 0 &&
+      document.querySelector('h2')?.textContent === 'Cache calculator' &&
+      getComputedStyle(document.querySelector('.study-static-content > div')).display === 'grid' &&
+      getComputedStyle(document.querySelector('.study-static-content > div')).paddingLeft === '16px' &&
+      getComputedStyle(document.querySelector('h2')).gridColumnStart.includes('span 2');
+    document.querySelector('#result').textContent = ok ? 'PASS' : JSON.stringify({
+      disabled: button.disabled, sliderDisabled: slider.disabled, value: slider.value,
+      externalImage, unsafeStyle, clicked, html: root.innerHTML
+    });
+  };
+  const observer = new MutationObserver(validate);
+  observer.observe(root, { childList: true, subtree: true });
+  validate();
+  window.setTimeout(() => {
+    observer.disconnect();
+    if (document.querySelector('#result').textContent === 'running')
+      document.querySelector('#result').textContent = 'FAIL: static component did not render';
+  }, 5000);
+</script>

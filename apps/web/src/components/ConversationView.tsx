@@ -13,6 +13,7 @@ import {
 import {
   AIProviderId,
   ConversationThread,
+  CourseNode,
   MessageNode,
   PROVIDER_META,
 } from '../types/study';
@@ -20,11 +21,14 @@ import { ProviderGlyph } from './Icons';
 import { MessageBody } from './InlineFigure';
 import { MathMarkdown } from './MathMarkdown';
 import { BoundModelSelector, ModelPickerBundle, WebProviderId } from './ModelSelector';
-import { CopyButton, ProviderPills, SendButton } from './ui';
+import { CopyButton, SendButton } from './ui';
+import type { CourseMaterial } from '../../../../shared/bridge';
+import { AgentButton, CoursePicker, MaterialPicker, ModePicker, SelectedMaterials } from './ComposerControls';
 import { VisualWidgetCard } from './VisualWidgets';
 
 interface DualArenaComparison {
   prompt: string;
+  attachmentNames?: string[];
   chatgptReply: string;
   geminiReply: string;
   chatgptModel?: string;
@@ -32,12 +36,15 @@ interface DualArenaComparison {
 }
 
 interface ConversationViewProps {
+  courses: CourseNode[];
+  materials: CourseMaterial[];
+  onMove: (sectionId: string | null) => Promise<boolean>;
   stream?: import('../api').Stream;
   modelPicker: ModelPickerBundle;
-  onRecapture: (messageId: string) => Promise<unknown>;
+  onRecapture: (messageId: string) => Promise<{ staticCards: number } | undefined>;
   onCompare: (
     content: string,
-    models?: { chatgptModel?: string; geminiModel?: string; chatgptThinkingLevel?: string; geminiThinkingLevel?: string }
+    models?: { chatgptModel?: string; geminiModel?: string; chatgptThinkingLevel?: string; geminiThinkingLevel?: string; materialIds?: string[] }
   ) => Promise<DualArenaComparison | undefined>;
   failedDraft?: string;
   thread: ConversationThread;
@@ -47,12 +54,11 @@ interface ConversationViewProps {
   onResetMessageEdit: (messageId: string) => void;
   onToggleMessageContext: (messageId: string) => void;
   onSetMessagesContext: (messageIds: string[], includedInContext: boolean) => Promise<unknown>;
-  onOpenSideChatWithQuote: (messageId: string, selectedText: string, initialPrompt?: string) => Promise<unknown> | undefined;
-  onSendMessage: (params: { content: string; provider: AIProviderId; model?: string; thinkingLevel?: string }) => Promise<unknown>;
-  onAdoptArenaReply: (params: { prompt: string; chosenContent: string; provider: AIProviderId; model?: string }) => Promise<unknown>;
+  onOpenSideChatWithQuote: (messageId: string | null, selectedText: string, initialPrompt?: string) => Promise<unknown> | undefined;
+  onSendMessage: (params: { content: string; provider: AIProviderId; model?: string; thinkingLevel?: string; materialIds?: string[] }) => Promise<unknown>;
+  onAdoptArenaReply: (params: { prompt: string; chosenContent: string; provider: AIProviderId; model?: string; attachmentNames?: string[] }) => Promise<unknown>;
 }
 
-const ALL_PROVIDERS: WebProviderId[] = ['chatgpt-web', 'gemini-web', 'claude-web'];
 const ACTION_BTN = 'inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer';
 
 function InlineEditBox({
@@ -107,6 +113,9 @@ function InlineEditBox({
 
 export function ConversationView({
   thread,
+  courses,
+  materials,
+  onMove,
   stream,
   modelPicker,
   onCompare,
@@ -123,8 +132,16 @@ export function ConversationView({
   onAdoptArenaReply,
 }: ConversationViewProps) {
   const [refreshing, setRefreshing] = useState(false);
-  const [refreshed, setRefreshed] = useState('');
+  const [refreshed, setRefreshed] = useState<{ id: string; text: string }>();
+  useEffect(() => {
+    if (!refreshed) return;
+    const timer = window.setTimeout(() => setRefreshed(undefined), 4000);
+    return () => window.clearTimeout(timer);
+  }, [refreshed]);
   const [composerText, setComposerText] = useState('');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const selected = materials.filter((file) => selectedIds.includes(file.id));
+  const isSide = /^\/side(?: |$)/.test(composerText.trim());
   const prevProvider = [...thread.messages].reverse().find((m) => m.role === 'assistant')?.provider;
   const [targetProvider, setTargetProvider] = useState<WebProviderId | 'dual'>(
     prevProvider && prevProvider !== 'merged' ? prevProvider : 'chatgpt-web'
@@ -137,6 +154,9 @@ export function ConversationView({
   const [selectionMenu, setSelectionMenu] = useState<{ messageId: string; selectedText: string; x: number; y: number } | null>(null);
   const [arenaCompare, setArenaCompare] = useState<DualArenaComparison | null>(null);
   const [sending, setSending] = useState(false);
+  const busy = sending || !!stream;
+  const canSend = !!composerText.trim() && !busy && !(isSide && selected.length);
+  useEffect(() => { setSelectedIds([]); }, [thread.courseId]);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -169,13 +189,13 @@ export function ConversationView({
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = composerText.trim();
-    if (!trimmed || sending || stream) return;
+    if (!canSend) return;
+    const materialIds = selected.map((file) => file.id);
     setComposerText('');
 
-    if (trimmed.startsWith('/side ') || trimmed === '/side') {
+    if (isSide) {
       const sideQ = trimmed.slice(5).trim();
-      const lastAssist = [...thread.messages].reverse().find((m) => m.role === 'assistant');
-      const ok = await onOpenSideChatWithQuote(lastAssist?.id ?? thread.messages[0]?.id ?? 'm-1', '当前主对话上下文', sideQ || undefined);
+      const ok = await onOpenSideChatWithQuote(null, '', sideQ || undefined);
       if (sideQ && !ok) setComposerText((v) => v || trimmed);
       return;
     }
@@ -183,22 +203,28 @@ export function ConversationView({
     setSending(true);
     if (targetProvider === 'dual') {
       const result = await onCompare(trimmed, {
+        materialIds,
         chatgptModel: modelPicker.selectedModels['chatgpt-web'],
         geminiModel: modelPicker.selectedModels['gemini-web'],
         chatgptThinkingLevel: modelPicker.selectedThinkingLevels['chatgpt-web'],
         geminiThinkingLevel: modelPicker.selectedThinkingLevels['gemini-web'],
       });
-      if (result) setArenaCompare(result);
-      else setComposerText((t) => t || trimmed);
+      if (result) {
+        setArenaCompare(result);
+        setSelectedIds([]);
+      } else setComposerText((t) => t || trimmed);
     } else if (
       !(await onSendMessage({
         content: trimmed,
+        materialIds,
         provider: targetProvider,
         model: modelPicker.selectedModels[targetProvider],
         thinkingLevel: modelPicker.selectedThinkingLevels[targetProvider],
       }))
     ) {
       setComposerText((t) => t || trimmed);
+    } else {
+      setSelectedIds([]);
     }
     setSending(false);
     requestAnimationFrame(() => scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' }));
@@ -274,7 +300,7 @@ export function ConversationView({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto px-5 sm:px-8 pt-6 pb-36">
+      <div className="flex-1 overflow-y-auto px-5 sm:px-8 pt-6 pb-2">
         <div className="max-w-[768px] mx-auto space-y-7">
           {timelineEntries.map((entry) => {
             if (entry.kind === 'side-group') {
@@ -392,6 +418,7 @@ export function ConversationView({
                   ) : (
                     <>
                       <div className="max-w-[82%] px-4 py-2.5 rounded-3xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] text-[15.5px] leading-[1.65] text-[var(--text-primary)]">
+                        {msg.attachmentNames?.length && <div className="text-xs text-[var(--text-secondary)] break-all mb-1">附件 · {msg.attachmentNames.join('、')}</div>}
                         {effectiveText}
                       </div>
                       <div className="mt-1 px-1 flex items-center gap-2.5 opacity-0 group-hover:opacity-100 transition-opacity text-[12px] text-[var(--text-muted)]">
@@ -473,15 +500,14 @@ export function ConversationView({
                     {msg.provider === 'chatgpt-web' && msg === lastMainMessage && !isEdited && !!thread.hasChatGPTSession && (
                       <button
                         type="button"
-                        title="从已打开的 ChatGPT 对话读取这条回复，不发送消息"
+                        title="读取 ChatGPT 原对话中的最新回复，不发送消息"
                         disabled={refreshing || !!stream || sending}
                         onClick={async () => {
                           setRefreshing(true);
+                          setRefreshed(undefined);
                           try {
-                            if (await onRecapture(msg.id)) {
-                              setRefreshed(msg.id);
-                              setTimeout(() => setRefreshed(''), 2500);
-                            }
+                            const result = await onRecapture(msg.id);
+                            if (result) setRefreshed({ id: msg.id, text: result.staticCards ? '已同步，部分卡片为静态' : '已同步' });
                           } finally {
                             setRefreshing(false);
                           }
@@ -489,7 +515,7 @@ export function ConversationView({
                         className={`${ACTION_BTN} disabled:opacity-50`}
                       >
                         <RefreshCw className={'w-3.5 h-3.5 ' + (refreshing ? 'animate-spin' : '')} />
-                        {refreshing ? '正在读取网页…' : refreshed === msg.id ? '已同步' : '同步原文'}
+                        {refreshing ? '正在读取网页…' : refreshed?.id === msg.id ? refreshed.text : '同步原文'}
                       </button>
                     )}
                     <CopyButton text={msg.editedContent ?? msg.rawContent} className={ACTION_BTN} />
@@ -503,6 +529,7 @@ export function ConversationView({
             <div className="space-y-4 pt-2">
               <div className="flex justify-end">
                 <div className="max-w-[82%] px-4 py-2.5 rounded-3xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] text-[15.5px] text-[var(--text-primary)]">
+                  {arenaCompare.attachmentNames?.length && <div className="text-xs text-[var(--text-secondary)] break-all mb-1">附件 · {arenaCompare.attachmentNames.join('、')}</div>}
                   {arenaCompare.prompt}
                 </div>
               </div>
@@ -530,7 +557,7 @@ export function ConversationView({
                       <button
                         type="button"
                         onClick={async () => {
-                          if (await onAdoptArenaReply({ prompt: arenaCompare.prompt, chosenContent: side.reply, provider: side.provider, model: side.model })) setArenaCompare(null);
+                          if (await onAdoptArenaReply({ prompt: arenaCompare.prompt, attachmentNames: arenaCompare.attachmentNames, chosenContent: side.reply, provider: side.provider, model: side.model })) setArenaCompare(null);
                         }}
                         className="w-full py-1.5 rounded-lg bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[12.5px] font-medium text-[var(--text-primary)] transition-colors cursor-pointer"
                       >
@@ -542,7 +569,7 @@ export function ConversationView({
                 <button
                   type="button"
                   onClick={async () => {
-                    if (await onAdoptArenaReply({ prompt: arenaCompare.prompt, chosenContent: `${arenaCompare.chatgptReply}\n\n${arenaCompare.geminiReply}`, provider: 'merged' })) setArenaCompare(null);
+                    if (await onAdoptArenaReply({ prompt: arenaCompare.prompt, attachmentNames: arenaCompare.attachmentNames, chosenContent: `${arenaCompare.chatgptReply}\n\n${arenaCompare.geminiReply}`, provider: 'merged' })) setArenaCompare(null);
                   }}
                   className="w-full py-2 rounded-xl bg-[var(--text-primary)] text-[var(--bg-canvas)] text-[12.5px] font-medium hover:opacity-90 cursor-pointer"
                 >
@@ -563,8 +590,8 @@ export function ConversationView({
         </div>
       </div>
 
-      <div className="absolute bottom-0 inset-x-0 bg-gradient-to-t from-[var(--bg-canvas)] via-[var(--bg-canvas)]/95 to-transparent pt-6 pb-4 px-5 sm:px-8 pointer-events-none">
-        <div className="max-w-[768px] mx-auto pointer-events-auto">
+      <div className="shrink-0 pt-2 pb-4 px-5 sm:px-8">
+        <div className="max-w-[768px] mx-auto">
           <form onSubmit={handleSend} className="rounded-3xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] focus-within:border-[var(--border-strong)] shadow-xl transition-colors">
             {thread.syncStrategy !== 'clean' && thread.messages.length > 0 && (
               <div className="px-4 py-1.5 rounded-t-3xl bg-white/[0.025] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[12px] text-[var(--text-muted)]">
@@ -572,41 +599,45 @@ export function ConversationView({
                 <span className="font-mono-code text-[11.5px] opacity-80 shrink-0">{thread.remoteSessionLabel ?? '网页桥接'}</span>
               </div>
             )}
-            <div className="p-3">
+            <div className="@container p-3">
+              <SelectedMaterials
+                files={selected}
+                onRemove={(id) => setSelectedIds((ids) => ids.filter((i) => i !== id))}
+                recipient={isSide ? null : targetProvider === 'dual' ? 'ChatGPT 和 Gemini' : PROVIDER_META[targetProvider].shortLabel}
+                busy={busy}
+              />
               <textarea
                 rows={1}
                 value={composerText}
                 onChange={(e) => setComposerText(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(e); } }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); handleSend(e); } }}
                 placeholder="发送消息（输入 /side 可直接开启临时旁路 Side chat）..."
                 className="w-full max-h-36 resize-none bg-transparent px-2 py-1 text-[15.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
               />
-              <div className="pt-2 px-1 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1">
-                  <ProviderPills providers={ALL_PROVIDERS} active={targetProvider} onSelect={setTargetProvider} />
-                  <button
-                    type="button"
-                    onClick={() => setTargetProvider('dual')}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12.5px] transition-colors cursor-pointer ${
-                      targetProvider === 'dual'
-                        ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium border border-[var(--border-strong)]'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                    }`}
-                  >
-                    <Columns2 className="w-3.5 h-3.5" />双端并排
-                  </button>
+              <div className="pt-2 flex flex-wrap items-center gap-1">
+                <div className="group relative flex items-center gap-0.5" data-dual={targetProvider === 'dual' ? '' : undefined}>
+                  <CoursePicker courses={courses} parentId={thread.parentId} onMove={onMove} />
+                  <MaterialPicker
+                    key={thread.courseId ?? 'unfiled'}
+                    course={courses.find((c) => c.id === thread.courseId)}
+                    files={materials}
+                    selected={selected}
+                    onSelect={setSelectedIds}
+                    busy={busy}
+                  />
+                  <AgentButton />
                 </div>
-
-                <div className="flex items-center gap-2 ml-auto shrink-0">
+                <div className="flex flex-wrap items-center justify-end gap-1.5 ml-auto">
+                  <ModePicker value={targetProvider} onChange={setTargetProvider} />
                   {targetProvider === 'dual' ? (
-                    <div className="inline-flex items-center gap-1.5">
+                    <>
                       <BoundModelSelector picker={modelPicker} provider="chatgpt-web" prefix="GPT" compact align="right" />
                       <BoundModelSelector picker={modelPicker} provider="gemini-web" prefix="Gemini" compact align="right" />
-                    </div>
+                    </>
                   ) : (
-                    <BoundModelSelector picker={modelPicker} provider={targetProvider} align="right" />
+                    <BoundModelSelector key={targetProvider} picker={modelPicker} provider={targetProvider} align="right" />
                   )}
-                  <SendButton disabled={!composerText.trim() || sending || !!stream} />
+                  <SendButton disabled={!canSend} />
                 </div>
               </div>
             </div>

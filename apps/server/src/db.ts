@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { sql } from 'drizzle-orm';
-import { INITIAL_COURSES, INITIAL_THREADS } from '../../web/src/data/mockStudyData.ts';
+import { conversationPrefix, type Provider } from '../../../shared/bridge.ts';
 import type { ConversationThread, CourseNode, ChapterNode, SectionNode, MessageNode, SideChatTurn } from '../../web/src/types/study.ts';
 
 const dbPath = process.env.CHATBASE_DB ?? fileURLToPath(new URL('../../../data/chatbase.db', import.meta.url));
@@ -23,7 +23,9 @@ function ensureColumn(table: string, column: string, def: string): boolean {
 }
 
 const MIGRATIONS: [string, string, string][] = [
+  ['threads', 'chapter_id', 'TEXT REFERENCES chapters ON DELETE SET NULL'],
   ['messages', 'model', 'TEXT'],
+  ['messages', 'attachment_names', 'TEXT'],
   ['side_chat_messages', 'model', 'TEXT'],
   ['messages', 'from_side_chat', 'INTEGER NOT NULL DEFAULT 0'],
   ['messages', 'side_group_id', 'TEXT'],
@@ -39,10 +41,10 @@ for (const [t, c, d] of MIGRATIONS) {
 export function addMessage(threadId: string, m: Pick<MessageNode, 'role' | 'rawContent'> & Partial<MessageNode>, at = Date.now()) {
   const id = m.id ?? crypto.randomUUID();
   db.run(sql`INSERT INTO messages(
-    id,thread_id,role,provider,model,raw_content,edited_content,
+    id,thread_id,role,provider,model,raw_content,edited_content,attachment_names,
     included_in_context,from_side_chat,side_group_id,visual_widget_json,annotations_json,sort_order,created_at
   ) VALUES (${id},${threadId},${m.role},${m.provider ?? null},${m.model ?? null},
-    ${m.rawContent},${m.editedContent ?? null},${Number(m.includedInContext ?? true)},
+    ${m.rawContent},${m.editedContent ?? null},${JSON.stringify(m.attachmentNames) ?? null},${Number(m.includedInContext ?? true)},
     ${Number(!!m.fromSideChat)},${m.sideGroupId ?? null},
     ${JSON.stringify(m.visualWidget) ?? null},${JSON.stringify(m.annotations) ?? null},
     (SELECT coalesce(max(sort_order),-1)+1 FROM messages WHERE thread_id=${threadId}),${at})`);
@@ -104,68 +106,38 @@ export function addSide(threadId: string, turn: Omit<SideChatTurn, 'id'> & { id?
     VALUES (${turn.id ?? crypto.randomUUID()},${threadId},${turn.role},${turn.provider ?? null},${turn.model ?? null},${turn.content},${JSON.stringify(turn.quote) ?? null},${at})`);
 }
 
-export function courseFor(sectionId: string | null) {
-  if (!sectionId) return null;
-  const row = db.get<{ course_id: string }>(sql`SELECT course_id FROM chapters c JOIN sections s ON s.chapter_id=c.id WHERE s.id=${sectionId}`);
-  if (!row) throw Error('小节不存在');
-  return row.course_id;
+export function threadLocation(parentId: string | null) {
+  if (!parentId) return { courseId: null, chapterId: null, sectionId: null };
+  const row = db.get<{ courseId: string; chapterId: string | null; sectionId: string | null }>(sql`
+    SELECT c.course_id courseId, NULL chapterId, s.id sectionId
+      FROM sections s JOIN chapters c ON s.chapter_id=c.id WHERE s.id=${parentId}
+    UNION ALL SELECT course_id, id, NULL FROM chapters WHERE id=${parentId}
+    UNION ALL SELECT id, NULL, NULL FROM courses WHERE id=${parentId}`);
+  if (!row) throw Error('目标目录不存在');
+  return row;
 }
 
-export function createThread(sectionId: string | null, title: string, id: string = crypto.randomUUID(), at = Date.now(), pinned = false) {
-  db.run(sql`INSERT INTO threads(id,course_id,section_id,title,pinned,created_at,updated_at)
-    VALUES (${id},${courseFor(sectionId)},${sectionId},${title},${+pinned},${at},${at})`);
+export function createThread(parentId: string | null, title: string, id: string = crypto.randomUUID(), at = Date.now(), pinned = false) {
+  const { courseId, chapterId, sectionId } = threadLocation(parentId);
+  db.run(sql`INSERT INTO threads(id,course_id,chapter_id,section_id,title,pinned,created_at,updated_at)
+    VALUES (${id},${courseId},${chapterId},${sectionId},${title},${+pinned},${at},${at})`);
   return id;
 }
-
-if (!sqlite.pragma('user_version', { simple: true }))
-  db.transaction(() => {
-    if (!db.get(sql`SELECT id FROM courses UNION ALL SELECT id FROM threads LIMIT 1`)) {
-      INITIAL_COURSES.forEach((c, i) => {
-        db.run(sql`INSERT INTO courses VALUES (${c.id},${c.title},${c.subtitle},${i},${Date.now()})`);
-        c.chapters.forEach((ch, j) => {
-          db.run(sql`INSERT INTO chapters VALUES (${ch.id},${c.id},${ch.code},${ch.title},${j})`);
-          ch.sections.forEach((s, k) =>
-            db.run(sql`INSERT INTO sections VALUES (${s.id},${ch.id},${s.code},${s.title},${s.description},${Number(!!s.pinned)},${k})`)
-          );
-        });
-      });
-      for (const t of INITIAL_THREADS) {
-        const day = new Date();
-        day.setDate(day.getDate() - ['今天', '昨天', '本周早些时候'].indexOf(t.timeBucket));
-        const time = (stamp = '00:00') => {
-          const [h, m] = stamp.split(':').map(Number);
-          return new Date(day).setHours(h, m, 0, 0);
-        };
-        createThread(t.sectionId, t.title, t.id, time(t.messages.at(-1)?.timestamp), t.pinned);
-        for (const m of t.messages) addMessage(t.id, m, time(m.timestamp));
-        if (t.sideChatMessages?.length) {
-          const seedGroup = crypto.randomUUID();
-          for (const turn of t.sideChatMessages) {
-            const at = time(turn.timestamp);
-            addSide(t.id, turn, at);
-            archiveSideTurn(t.id, turn, seedGroup, at);
-          }
-        }
-        if (t.messages.some((m) => !m.includedInContext || m.editedContent !== null))
-          db.run(sql`UPDATE threads SET sync_strategy='clean_reseed' WHERE id=${t.id}`);
-      }
-    }
-    sqlite.pragma('user_version=1');
-  });
 
 const clock = (at: number) => new Date(at).toTimeString().slice(0, 5);
 
 export function messages(threadId?: string, onlyInContext = false) {
   return db
-    .all<MessageNode & { threadId: string; at: number; widget: string | null; notes: string | null }>(sql`
+    .all<MessageNode & { threadId: string; at: number; widget: string | null; notes: string | null; files: string | null }>(sql`
       SELECT m.id,mf.id figureSetId,m.thread_id threadId,m.role,m.provider,m.model,
-        m.raw_content rawContent,m.edited_content editedContent,m.included_in_context includedInContext,
+        m.raw_content rawContent,m.edited_content editedContent,m.attachment_names files,m.included_in_context includedInContext,
         m.from_side_chat fromSideChat,m.side_group_id sideGroupId,m.visual_widget_json widget,m.annotations_json notes,m.created_at at
       FROM messages m LEFT JOIN message_figures mf ON mf.message_id=m.id
       WHERE ${threadId ? sql`m.thread_id=${threadId}` : sql`1`} ${onlyInContext ? sql`AND m.included_in_context=1` : sql``}
       ORDER BY m.thread_id,m.sort_order`)
-    .map(({ widget, notes, at, ...m }) => ({
+    .map(({ widget, notes, files, at, ...m }) => ({
       ...m,
+      attachmentNames: files ? JSON.parse(files) : undefined,
       provider: m.provider ?? undefined,
       model: m.model ?? undefined,
       includedInContext: !!m.includedInContext,
@@ -204,18 +176,27 @@ export function state() {
   const all = Map.groupBy(messages(), (m) => m.threadId);
   const side = Map.groupBy(sideTurns(), (m) => m.threadId);
   const threads = db
-    .all<ConversationThread & { at: number }>(sql`
-      SELECT id,title,pinned,course_id courseId,section_id sectionId,chatgpt_conv_id IS NOT NULL hasChatGPTSession,sync_strategy syncStrategy,updated_at at
+    .all<ConversationThread & { at: number; gpt: string | null; gemini: string | null; claude: string | null }>(sql`
+      SELECT id,title,pinned,course_id courseId,section_id sectionId,coalesce(section_id,chapter_id,course_id) parentId,
+        chatgpt_conv_id gpt,gemini_conv_id gemini,claude_conv_id claude,sync_strategy syncStrategy,updated_at at
       FROM threads ORDER BY updated_at DESC,rowid DESC`)
-    .map(({ at, ...t }): ConversationThread => ({
-      ...t,
-      pinned: !!t.pinned,
-      hasChatGPTSession: !!t.hasChatGPTSession,
-      messages: all.get(t.id) ?? [],
-      sideChatMessages: side.get(t.id) ?? [],
-      timeBucket: at >= midnight ? '今天' : at >= yesterday ? '昨天' : '本周早些时候',
-      updatedAt: at >= midnight ? clock(at) : new Date(at).toLocaleDateString('zh-CN'),
-    }));
+    .map(({ at, gpt, gemini, claude, ...t }): ConversationThread => {
+      const bindings: Record<Provider, string | null> = { 'chatgpt-web': gpt, 'gemini-web': gemini, 'claude-web': claude };
+      const originals = (Object.keys(bindings) as Provider[]).flatMap((provider) => {
+        const id = bindings[provider];
+        return id && /^[\w-]{1,160}$/.test(id) ? [{ provider, url: conversationPrefix[provider] + id }] : [];
+      });
+      return {
+        ...t,
+        pinned: !!t.pinned,
+        originals,
+        hasChatGPTSession: originals.some((link) => link.provider === 'chatgpt-web'),
+        messages: all.get(t.id) ?? [],
+        sideChatMessages: side.get(t.id) ?? [],
+        timeBucket: at >= midnight ? '今天' : at >= yesterday ? '昨天' : '本周早些时候',
+        updatedAt: at >= midnight ? clock(at) : new Date(at).toLocaleDateString('zh-CN'),
+      };
+    });
   return { courses, threads };
 }
 

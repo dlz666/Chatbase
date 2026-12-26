@@ -1,9 +1,9 @@
-import type { Dispatch, Provider } from '../../../shared/bridge';
+import { conversationPrefix, type Dispatch, type Provider, type HistoryItem } from '../../../shared/bridge';
 
-const routes: Record<Provider, [string, string]> = {
-  'chatgpt-web': ['https://chatgpt.com/', 'https://chatgpt.com/c/'],
-  'gemini-web': ['https://gemini.google.com/app', 'https://gemini.google.com/app/'],
-  'claude-web': ['https://claude.ai/new', 'https://claude.ai/chat/'],
+const homes: Record<Provider, string> = {
+  'chatgpt-web': 'https://chatgpt.com/',
+  'gemini-web': 'https://gemini.google.com/app',
+  'claude-web': 'https://claude.ai/new',
 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const sortByActive = (tabs: chrome.tabs.Tab[], activeFirst: boolean) =>
@@ -42,7 +42,7 @@ async function probeTab(tabId: number, provider: Provider, text = '', allowInjec
 }
 
 function buildProviderUrl(provider: Provider, remoteId: string | undefined, temporary: boolean | undefined, openTabs: chrome.tabs.Tab[]): string {
-  const [home, prefix] = routes[provider];
+  const home = homes[provider], prefix = conversationPrefix[provider];
   if (provider === 'chatgpt-web' && temporary && !remoteId) return 'https://chatgpt.com/?temporary-chat=true';
   if (provider === 'gemini-web') {
     const acct = openTabs.find((t) => t.url && /\/u\/\d+\/app/.test(t.url))?.url?.match(/(\/u\/\d+)\/app/)?.[1] ?? '';
@@ -52,11 +52,140 @@ function buildProviderUrl(provider: Provider, remoteId: string | undefined, temp
 }
 
 async function queryIdleTabs(provider: Provider) {
-  const origin = new URL(routes[provider][0]).origin;
+  const origin = new URL(homes[provider]).origin;
   return (await chrome.tabs.query({ url: `${origin}/*` })).filter((t) => t.id && t.url && !t.discarded && !isTabBusy(t.id));
 }
 
 type Job = Dispatch & { id: string; type: 'DISPATCH' };
+type ModelsJob = { id: string; provider: Provider; type: 'LIST_MODELS' };
+type ReadJob = { id: string; provider: Provider; type: 'HISTORY_READ' | 'CAPTURE'; remoteId: string; openOnly?: boolean };
+type OpenJob = { id: string; provider: 'chatgpt-web'; type: 'OPEN_CHATGPT'; remoteId: string };
+type ChatGPTJob = Job | ModelsJob | ReadJob | OpenJob;
+const chatId = (url?: string) => url && new URL(url).pathname.match(/\/c\/([\w-]{1,160})\/?$/)?.[1];
+type ChatTab = chrome.tabs.Tab & { id: number };
+type TabSelection = { tabId: number; created?: boolean; alternatives?: number[] };
+
+async function focusTab(tabId: number) {
+  const tab = await chrome.tabs.update(tabId, { active: true });
+  if (!tab) throw Error('ChatGPT 标签页已关闭');
+  await chrome.windows.update(tab.windowId, { focused: true });
+}
+
+async function selectChatGPTTab(job: ChatGPTJob, attempt = 0): Promise<TabSelection> {
+  const remoteId = job.type === 'LIST_MODELS' ? undefined : job.remoteId;
+  const temporary = job.type === 'DISPATCH' && !!job.temporary;
+  const needsId = job.type !== 'DISPATCH' && job.type !== 'LIST_MODELS';
+  if (job.provider !== 'chatgpt-web' || ((needsId || remoteId !== undefined) && !/^[\w-]{1,160}$/.test(remoteId ?? '')))
+    throw Error('缺少原网页地址');
+  const url = buildProviderUrl('chatgpt-web', remoteId, temporary, []);
+  const foreground = job.type === 'OPEN_CHATGPT';
+  const openOnly = 'openOnly' in job && job.openOnly;
+  // A just-created tab can still have an empty committed URL on the next click.
+  const tabs = sortByActive(await chrome.tabs.query({}), true).filter((tab): tab is ChatTab =>
+    tab.id !== undefined && !!(tab.pendingUrl || tab.url)?.startsWith(homes['chatgpt-web']));
+  const matching = tabs.filter(t => remoteId && chatId(t.pendingUrl || t.url) === remoteId);
+  if (matching.length) {
+    if (foreground) return { tabId: matching[0].id };
+    const available = matching.filter(t => !isTabBusy(t.id) && !(openOnly && t.discarded));
+    let tab = available.find(t => !t.discarded) ?? available[0];
+    if (!tab) throw Error('原网页正在处理消息或已休眠');
+    if (job.type === 'DISPATCH' && available.length > 1) {
+      for (const candidate of available) {
+        if (candidate.discarded || candidate.pendingUrl || candidate.status === 'loading') continue;
+        const status = await probeTab(candidate.id, 'chatgpt-web', job.text, true);
+        if (status?.state === 'IDLE' && status.remoteId === remoteId && !status.temporary && status.draft !== 'different') {
+          tab = candidate;
+          break;
+        }
+      }
+    }
+    if (tab.discarded) await chrome.tabs.reload(tab.id);
+    return { tabId: tab.id, alternatives: available.filter(t => t !== tab && !t.discarded).map(t => t.id) };
+  }
+  if (openOnly) throw Error('原网页已关闭');
+  if (!tabs.length) {
+    const tab = await chrome.tabs.create({ url, active: foreground });
+    if (tab.id === undefined) throw Error('无法打开 ChatGPT 网页');
+    return { tabId: tab.id, created: true };
+  }
+
+  let idle: ChatTab | undefined;
+  let loading: ChatTab | undefined;
+  let auth: ChatTab | undefined;
+  let reason = 'ChatGPT 网页正在处理消息，请稍后重试';
+  for (const tab of tabs) {
+    if (isTabBusy(tab.id)) continue;
+    if (tab.discarded || tab.pendingUrl || tab.status === 'loading') {
+      loading ??= tab;
+      reason = 'ChatGPT 网页正在加载或已休眠，请打开该标签页后重试';
+      continue;
+    }
+    const status = await probeTab(tab.id, 'chatgpt-web', job.type === 'DISPATCH' ? job.text : '', true);
+    if (!status || status.state === 'LOADING') {
+      loading ??= tab;
+      reason = 'ChatGPT 网页未就绪，请检查标签页后重试';
+      continue;
+    }
+    if (status.state === 'STREAMING') continue;
+    if (status.state === 'LOGIN_REQUIRED' || status.state === 'CAPTCHA_REQUIRED') {
+      auth = tab;
+      reason = status.state;
+      continue;
+    }
+    if (status.state !== 'IDLE') continue;
+    if (job.type === 'LIST_MODELS') return { tabId: tab.id };
+    if (!remoteId && !status.remoteId && !status.hasAnswers && status.temporary === temporary && status.draft !== 'different')
+      return { tabId: tab.id };
+    if (status.draft !== 'empty') {
+      reason = 'ChatGPT 网页有草稿或附件，已保留。请先处理后重试';
+      continue;
+    }
+    if (status.temporary && status.hasAnswers) {
+      reason = '请先结束 ChatGPT 网页上的临时对话，再重试';
+      continue;
+    }
+    if (!idle || (idle.active && !tab.active)) idle = tab;
+  }
+  if (!idle) {
+    if (loading && attempt < 10) {
+      if (loading.discarded && !attempt) await chrome.tabs.reload(loading.id);
+      await sleep(400);
+      return selectChatGPTTab(job, attempt + 1);
+    }
+    if (auth) await focusTab(auth.id);
+    throw Error(reason);
+  }
+  // Recheck after probing the other tabs, before leaving the current conversation.
+  const current = await chrome.tabs.get(idle.id);
+  const status = await probeTab(idle.id, 'chatgpt-web');
+  if (isTabBusy(idle.id) || current.pendingUrl || current.url !== idle.url || status?.state !== 'IDLE' || status.draft !== 'empty' ||
+      (status.temporary && status.hasAnswers)) throw Error('ChatGPT 网页已变化，请检查后重试');
+  if (!remoteId && !temporary && !status.temporary) {
+    const spa = await chrome.tabs.sendMessage(idle.id, { type: 'TRY_SPA_NEW_CHAT', provider: 'chatgpt-web' }, { frameId: 0 }).catch(() => null);
+    if (spa?.ok) return { tabId: idle.id };
+  }
+  await chrome.tabs.update(idle.id, { url });
+  return { tabId: idle.id };
+}
+
+// Serialize only selection and reservation. Replies can stream independently.
+let selecting = Promise.resolve();
+function acquireChatGPTTab(job: ChatGPTJob) {
+  const result = selecting.then(async () => {
+    const selection = await selectChatGPTTab(job);
+    const { tabId } = selection;
+    if (job.type === 'OPEN_CHATGPT') await focusTab(tabId);
+    else jobs.set(job.id, { tabId });
+    return selection;
+  });
+  selecting = result.then(() => {}, () => {});
+  return result;
+}
+
+async function openChatGPT(job: OpenJob) {
+  await acquireChatGPTTab(job);
+  send({ type: job.type, id: job.id });
+}
 
 async function findTab(job: Job): Promise<number> {
   const tabs = await queryIdleTabs(job.provider);
@@ -100,16 +229,18 @@ async function findTab(job: Job): Promise<number> {
 
 async function dispatch(job: Job) {
   const { remoteId, id } = job;
-  const tabId = await findTab(job);
-  if (isTabBusy(tabId)) throw Error('该网页正在处理另一条消息');
-  await probeTab(tabId, job.provider, job.text, true);
-  let port: chrome.runtime.Port | undefined;
-  try { port = chrome.tabs.connect(tabId, { name: 'chatbase-keepalive' }); } catch { /* ignore */ }
-  jobs.set(id, { tabId, port });
+  const tabId = job.provider === 'chatgpt-web' ? (await acquireChatGPTTab(job)).tabId : await findTab(job);
+  if (job.provider !== 'chatgpt-web') {
+    if (isTabBusy(tabId)) throw Error('该网页正在处理另一条消息');
+    jobs.set(id, { tabId });
+  }
 
   for (let i = 0; i < 70 && jobs.has(id); i++) {
     if (i) await sleep(450);
-    port?.postMessage({ type: 'PING' });
+    if (job.provider === 'chatgpt-web') {
+      const page = await chrome.tabs.get(tabId);
+      if (page.pendingUrl || page.status === 'loading') continue;
+    }
     const status = await probeTab(tabId, job.provider, job.text, true);
     if (!jobs.has(id)) return;
     if (!status || status.state === 'LOADING') continue;
@@ -125,7 +256,17 @@ async function dispatch(job: Job) {
       if (i < 25) continue;
       throw Error('网页会话已变化，请检查对应标签页');
     }
-    if (!remoteId && (status.remoteId || status.hasAnswers) && i < 20) continue;
+    if (!remoteId && (status.remoteId || status.hasAnswers)) {
+      if (i < 20) continue;
+      if (job.provider === 'chatgpt-web') throw Error('未能切换到空白对话，已停止发送');
+    }
+    if (job.provider === 'chatgpt-web') {
+      if (status.draft === 'different') throw Error('ChatGPT 网页有其他草稿或附件，已保留。请先处理后重试');
+      if (status.temporary && !job.temporary) throw Error('网页已切换为临时对话，已停止发送');
+    }
+    const entry = jobs.get(id);
+    if (!entry) return;
+    try { entry.port = chrome.tabs.connect(tabId, { name: 'chatbase-keepalive' }); } catch { /* ignore */ }
     const result = await chrome.tabs.sendMessage(tabId, job, { frameId: 0 });
     if (!result?.accepted) throw Error('网页没有接收请求');
     return;
@@ -147,24 +288,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   for (const [id, entry] of jobs) if (entry.tabId === tabId) fail(id, '网页标签已关闭');
 });
 
-async function capture(job: Dispatch & { id: string; type: 'CAPTURE' }) {
-  if (job.provider !== 'chatgpt-web' || !job.remoteId) throw Error('缺少原网页地址');
-  const tabs = await chrome.tabs.query({ url: 'https://chatgpt.com/*' });
-  const tab = tabs.find((t) => t.url && !t.discarded && new URL(t.url).pathname.endsWith('/c/' + job.remoteId));
-  if (!tab?.id) throw Error('请先打开对应的 ChatGPT 对话');
-  if (isTabBusy(tab.id)) throw Error('原网页正在处理消息');
-  jobs.set(job.id, { tabId: tab.id });
-  try {
-    await ensureScriptsInjected(tab.id);
-    const result = await chrome.tabs.sendMessage(tab.id, job, { frameId: 0 });
-    if (!result?.content || result.error) throw Error(result?.error || '未读取到回复');
-    send({ ...result, id: job.id, type: 'COMPLETE' });
-  } finally {
-    releaseJob(job.id);
-  }
-}
-
-async function listModels(job: { id: string; provider: Provider; type: 'LIST_MODELS' }) {
+async function findModelTab(job: ModelsJob) {
+  if (job.provider === 'chatgpt-web') return acquireChatGPTTab(job);
   const tabs = await queryIdleTabs(job.provider);
   let tabId: number | undefined, openedNew = false;
   for (const tab of sortByActive(tabs, true)) {
@@ -179,8 +304,13 @@ async function listModels(job: { id: string; provider: Provider; type: 'LIST_MOD
     openedNew = true;
   }
   jobs.set(job.id, { tabId });
+  return { tabId, created: openedNew };
+}
+
+async function listModels(job: ModelsJob) {
+  const { tabId, created } = await findModelTab(job);
   try {
-    for (let i = 0; i < (openedNew ? 40 : 12) && jobs.has(job.id); i++) {
+    for (let i = 0; i < (created ? 40 : 12) && jobs.has(job.id); i++) {
       if (i) await sleep(450);
       const status = await probeTab(tabId, job.provider, '', true);
       if (!status || status.state === 'LOADING') continue;
@@ -208,6 +338,77 @@ async function listModels(job: { id: string; provider: Provider; type: 'LIST_MOD
   }
 }
 
+async function historyList(job: { id: string; type: 'HISTORY_LIST'; watch?: string[] }) {
+  const tabs = sortByActive(await chrome.tabs.query({ url: 'https://chatgpt.com/*' }), true);
+  const items = new Map<string, HistoryItem>();
+  const watch = job.watch && new Set(job.watch);
+  for (const tab of tabs) {
+    const remoteId = chatId(tab.url);
+    if (!remoteId || items.has(remoteId) || (watch && (!watch.has(remoteId) || tab.discarded))) continue;
+    items.set(remoteId, { remoteId, title: watch ? '' : (tab.title || 'ChatGPT').slice(0, 512), open: true });
+  }
+  if (!watch) {
+    for (const tab of tabs) {
+      if (!tab.id || tab.discarded || tab.status !== 'complete' || isTabBusy(tab.id)) continue;
+      const status = await probeTab(tab.id, 'chatgpt-web', '', true);
+      if (!status) continue;
+      const links: HistoryItem[] = await chrome.tabs.sendMessage(tab.id, job, { frameId: 0 }).catch(() => []);
+      if (!links?.length) continue;
+      for (const entry of links) {
+        items.set(entry.remoteId, { ...entry, open: items.get(entry.remoteId)?.open ?? false });
+      }
+      break;
+    }
+  }
+  send({ id: job.id, type: job.type, result: [...items.values()] });
+}
+
+async function readConversation(job: ReadJob) {
+  const { tabId, created, alternatives = [] } = await acquireChatGPTTab(job);
+  const candidates = [tabId, ...alternatives];
+  const start = Date.now();
+  let pending = '未找到已加载的对话，请在浏览器中打开后重试';
+  try {
+    do {
+      for (const id of candidates) {
+        const current = jobs.get(job.id);
+        if (!current) return;
+        if (!id || (current.tabId !== id && isTabBusy(id))) continue;
+        current.tabId = id;
+        const page = await chrome.tabs.get(id).catch(() => null);
+        if (page?.status !== 'complete' || chatId(page.url) !== job.remoteId) continue;
+        const status = await probeTab(id, 'chatgpt-web', '', true);
+        if (!status) continue;
+        if (['CAPTCHA_REQUIRED', 'LOGIN_REQUIRED'].includes(status.state)) throw Error(status.state);
+        if (status.remoteId !== job.remoteId || status.temporary) throw Error('无法读取所选会话，请打开原对话后重试');
+        if (status.state === 'STREAMING') throw Error('网页正在生成回复');
+        if (!status.hasAnswers || status.state !== 'IDLE') continue;
+        const result = await chrome.tabs.sendMessage(id, job, { frameId: 0 });
+        if (job.type === 'CAPTURE' && result?.pending) {
+          pending = result.pending + '，已保留本地记录';
+          continue;
+        }
+        if (!result || result.error) throw Error(result?.error || '未能读取网页对话，请重新加载扩展');
+        if (new Blob([JSON.stringify(result)]).size > 31_900_000) throw Error('本次读取内容过大，已保留本地记录');
+        send(job.type === 'CAPTURE' ? { ...result, id: job.id, type: 'COMPLETE' } : { id: job.id, type: job.type, result });
+        return;
+      }
+      if (job.openOnly || !jobs.has(job.id)) break;
+      await sleep(500);
+    } while (Date.now() - start < 25000);
+    throw Error(pending);
+  } finally {
+    releaseJob(job.id);
+    if (created) {
+      const page = await chrome.tabs.get(tabId).catch(() => null);
+      if (page && !page.active && !page.pendingUrl && chatId(page.url) === job.remoteId && !isTabBusy(tabId)) {
+        const status = await probeTab(tabId, 'chatgpt-web');
+        if (status?.draft === 'empty' && status.state === 'IDLE') await chrome.tabs.remove(tabId).catch(() => {});
+      }
+    }
+  }
+}
+
 function connect() {
   if (socket && socket.readyState <= WebSocket.OPEN) return;
   socket = new WebSocket('ws://127.0.0.1:4318/ws/bridge');
@@ -217,7 +418,9 @@ function connect() {
   };
   socket.onmessage = ({ data }) => {
     const job = JSON.parse(data);
-    const handler = job.type === 'CAPTURE' ? capture : job.type === 'LIST_MODELS' ? listModels : job.type === 'DISPATCH' ? dispatch : null;
+    const handler = job.type === 'OPEN_CHATGPT' ? openChatGPT :
+      job.type === 'HISTORY_LIST' ? historyList : job.type === 'HISTORY_READ' || job.type === 'CAPTURE' ? readConversation :
+      job.type === 'LIST_MODELS' ? listModels : job.type === 'DISPATCH' ? dispatch : null;
     handler?.(job).catch((e: Error) => fail(job.id, e.message));
   };
   socket.onclose = () => {

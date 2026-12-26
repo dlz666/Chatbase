@@ -1,10 +1,12 @@
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { id, thread } from '../../../shared/tools.ts';
-import type { Dispatch, Provider } from '../../../shared/bridge.ts';
+import type { Dispatch, Figure, Provider } from '../../../shared/bridge.ts';
+import { oldDivider, plainSnapshot } from '../../../shared/snapshot.ts';
 import type { MessageNode, SyncStrategy } from '../../web/src/types/study.ts';
 import { db, messages, sideTurns, addMessage, addSide, saveFigures } from './db.ts';
-import { dispatch } from './bridge.ts';
+import { dispatch, openChatGPT } from './bridge.ts';
+import { loadAttachments, materialIds } from './materials.ts';
 
 const columns = {
   'chatgpt-web': sql`chatgpt_conv_id`,
@@ -24,6 +26,13 @@ function binding(threadId: string, provider: Provider) {
   );
   if (!row) throw Error('对话不存在');
   return row;
+}
+
+export function openOriginal(data: unknown) {
+  const { threadId } = z.object(thread).parse(data);
+  const { remoteId } = binding(threadId, 'chatgpt-web');
+  if (!remoteId || !/^[\w-]{1,160}$/.test(remoteId)) throw Error('此对话未关联 ChatGPT 网页');
+  return openChatGPT(remoteId);
 }
 
 export function reseed(threadId: string) {
@@ -69,6 +78,7 @@ const request = z.object({
   model: modelStr,
   thinkingLevel: levelStr,
   content: id,
+  materialIds,
   temporary: z.boolean().optional(),
   side: z.boolean().optional(),
   quote: z.object({ messageId: id, text: id }).nullish(),
@@ -106,6 +116,55 @@ export function plan(input: Request): Dispatch {
 const pending = new Set<string>();
 export const isBusy = (threadId: string, side: boolean) => pending.has(threadId + (side ? '/side' : '/main'));
 
+function positionFigures(content: string, figures: Figure[]) {
+  let cursor = 0;
+  return figures.map(figure => {
+    const start = 'html' in figure && figure.offset !== undefined ? figure.offset : content.indexOf(figure.anchor, cursor);
+    if (start < 0 || !content.startsWith(figure.anchor, start))
+      throw Error('网页交互内容不完整，已保留原记录');
+    cursor = start + figure.anchor.length;
+    return { start, end: cursor, figure };
+  }).sort((a,b) => a.start - b.start);
+}
+
+// Re-capturing may group several old fragments, or add missing button
+// labels to a previous card. Match the content in order, not the count.
+function includesCard(next: string, original: string) {
+  const normalize = (s: string) => s.replace(/\\\\(?=[%a-zA-Z])/g, '\\').replace(/\s/g, '');
+  const source = normalize(next);
+  let cursor = 0;
+  for (const part of original.split(/\n+/).map(normalize).filter(Boolean)) {
+    const index = source.indexOf(part, cursor);
+    if (index < 0) return false;
+    cursor = index + part.length;
+  }
+  return true;
+}
+
+export function reconcileFigures(before: string, old: Figure[], content: string, incoming: Figure[]) {
+  const positioned = positionFigures(content, incoming);
+  let cursor = 0;
+  for (const { figure, start } of positionFigures(before, old)) {
+    if ('html' in figure && (oldDivider(figure) || plainSnapshot(figure, before, start))) continue;
+    const offset = before === content ? start : content.indexOf(figure.anchor, cursor);
+    const match = positioned.find(p => p.end > cursor && (offset >= 0
+      ? p.start <= offset && p.end >= offset + figure.anchor.length
+      : 'html' in figure && includesCard(p.figure.anchor, figure.anchor)));
+    if (match) {
+      if ('frames' in figure && !('frames' in match.figure) && match.figure.anchor === figure.anchor) match.figure = figure;
+      cursor = offset < 0 ? match.end : offset + figure.anchor.length;
+      continue;
+    }
+    if (offset < 0) throw Error('未能匹配已保存的交互图，已保留原记录');
+    cursor = offset + figure.anchor.length;
+    positioned.push({ start: offset, end: cursor, figure: 'html' in figure ? { ...figure, offset } : figure });
+  }
+  positioned.sort((a,b) => a.start - b.start);
+  if (positioned.some((p, i) => i > 0 && positioned[i - 1].end > p.start))
+    throw Error('网页交互内容位置重叠，已保留原记录');
+  return positioned.map(p => p.figure);
+}
+
 export async function recapture(data: unknown) {
   const { threadId, messageId } = z.object({ ...thread, messageId: id }).parse(data);
   const key = threadId + '/main';
@@ -119,18 +178,30 @@ export async function recapture(data: unknown) {
   pending.add(key);
   try {
     const result = await dispatch({ type: 'CAPTURE', provider, remoteId, text: question.rawContent });
-    const prose = (s: string) => s.replace(/!\[.*?\]\(.*\)|<details>[\s\S]*?<\/details>/g, '').replace(/\s/g, '');
+    const prose = (s: string) => s
+      .replace(/^#{1,6}\s*ChatGPT\s*(?:said|说)\s*[:：]\s*(?:ChatGPT)?\s*/i, '')
+      .replace(/!\[.*?\]\(.*\)|<details>[\s\S]*?<\/details>/g, '').replace(/\s/g, '');
     const before = prose(last.rawContent), after = prose(result.content);
-    if (result.remoteId !== remoteId || !before || !after.startsWith(before.slice(0, 64)) || !after.endsWith(before.slice(-64)) || after.length < before.length * 0.9)
+    // Earlier captures sometimes stopped after the first paragraph, before cards mounted.
+    const continuation = before.length >= 64 && after.startsWith(before);
+    const matching = after.startsWith(before.slice(0, 64)) && after.endsWith(before.slice(-64)) && after.length >= before.length * 0.9;
+    if (result.remoteId !== remoteId || !before || !(matching || continuation))
       throw Error('原网页回复与本地内容不符，已保留原记录');
-    if ((last.figureSetId && !result.figures?.length) || result.figures?.some((f) => !result.content.includes(f.anchor)) || (last.rawContent.includes('<details>') && !result.content.includes('<details>')))
-      throw Error('网页交互内容不完整，已保留原记录');
+    const count = (s: string, pattern: RegExp) => s.match(pattern)?.length ?? 0;
+    if (count(result.content, /<details>/g) < count(last.rawContent, /<details>/g) ||
+        count(result.content, /!\[[^\]\n]*\]\(/g) < count(last.rawContent, /!\[[^\]\n]*\]\(/g))
+      throw Error('原网页缺少已保存的图片或解析，已保留原记录');
+    const saved = last.figureSetId && db.get<{ figures: string }>(sql`SELECT figures FROM message_figures WHERE id=${last.figureSetId}`);
+    const old: Figure[] = saved ? JSON.parse(saved.figures) : [];
+    const figures = reconcileFigures(last.rawContent, old, result.content, result.figures ?? []);
+    const staticCards = figures.length ? figures.filter(f => 'staticControls' in f && f.staticControls).length : result.staticCards ?? 0;
     db.transaction(() => {
       const updated = db.run(sql`UPDATE messages SET raw_content=${result.content} WHERE id=${messageId} AND edited_content IS NULL AND raw_content=${last.rawContent}`);
       if (!updated.changes) throw Error('本地记录已变更');
-      saveFigures(messageId, result.figures);
+      if (figures.length) saveFigures(messageId, figures);
+      else if (last.figureSetId) db.run(sql`DELETE FROM message_figures WHERE id=${last.figureSetId}`);
     });
-    return { id: threadId, figures: result.figures?.length ?? 0, details: result.content.split('<details>').length - 1 };
+    return { id: threadId, figures: figures.length, staticCards, details: count(result.content, /<details>/g) };
   } finally {
     pending.delete(key);
   }
@@ -139,6 +210,7 @@ export async function recapture(data: unknown) {
 export async function send(data: unknown, notify: (event: object) => void) {
   const input = request.parse(data);
   const { threadId, provider, model, thinkingLevel, content, quote, side = false } = input;
+  if (side && input.materialIds?.length) throw Error('旁路对话暂不支持课程资料');
   const fallbackModel = joinModel(model, thinkingLevel);
   const key = threadId + (side ? '/side' : '/main');
   if (pending.has(key)) throw Error('正在等待上一条回复');
@@ -179,9 +251,10 @@ export async function send(data: unknown, notify: (event: object) => void) {
       });
     } else {
       const payload = plan(input);
+      payload.attachments = loadAttachments(threadId, input.materialIds);
       const reply = await dispatch(payload, stream);
       db.transaction(() => {
-        addMessage(threadId, { role: 'user', rawContent: content });
+        addMessage(threadId, { role: 'user', rawContent: content, attachmentNames: payload.attachments?.map((f) => f.name) });
         const messageId = addMessage(threadId, { role: 'assistant', provider, model: reply.model ?? fallbackModel, rawContent: reply.content, visualWidget: reply.widget });
         saveFigures(messageId, reply.figures);
         const remoteId = payload.temporary ? null : (reply.remoteId ?? payload.remoteId ?? null);
@@ -197,18 +270,19 @@ export async function send(data: unknown, notify: (event: object) => void) {
 }
 
 export async function compare(data: unknown) {
-  const { threadId, content, temporary, chatgptModel, geminiModel, chatgptThinkingLevel, geminiThinkingLevel } = request
+  const { threadId, content, temporary, materialIds: ids, chatgptModel, geminiModel, chatgptThinkingLevel, geminiThinkingLevel } = request
     .omit({ provider: true, model: true, thinkingLevel: true })
     .extend({ chatgptModel: modelStr, geminiModel: modelStr, chatgptThinkingLevel: levelStr, geminiThinkingLevel: levelStr })
     .parse(data);
   binding(threadId, 'chatgpt-web');
-  const payload = migration(context(threadId), content);
+  const payload = { ...migration(context(threadId), content), attachments: loadAttachments(threadId, ids) };
   const [a, b] = await Promise.all([
     dispatch({ provider: 'chatgpt-web', model: chatgptModel, thinkingLevel: chatgptThinkingLevel, temporary, ...payload }),
     dispatch({ provider: 'gemini-web', model: geminiModel, thinkingLevel: geminiThinkingLevel, ...payload }),
   ]);
   return {
     prompt: content,
+    attachmentNames: payload.attachments?.map((f) => f.name),
     chatgptReply: a.content || a.widget!.heading,
     geminiReply: b.content || b.widget!.heading,
     chatgptModel: a.model ?? joinModel(chatgptModel, chatgptThinkingLevel),

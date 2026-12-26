@@ -1,11 +1,12 @@
 import TurndownService from 'turndown';
 import type { Dispatch, Figure, Widget } from '../../../../shared/bridge';
 import { captureInteractions } from './interactive';
+import { lastChatGPTTurn } from './history';
 import { createModelPicker, type ModelPickerConfig } from './modelPicker';
 
 export type { ModelPickerConfig };
 
-const md = new TurndownService({ codeBlockStyle: 'fenced', headingStyle: 'atx' });
+const md = new TurndownService({ codeBlockStyle: 'fenced', headingStyle: 'atx', hr: '---' });
 md.remove(['script', 'style', 'button', 'iframe', 'nav', 'footer']);
 md.addRule('details', {
   filter: (el) => el.hasAttribute('data-chatbase-details'),
@@ -13,7 +14,10 @@ md.addRule('details', {
 });
 
 const cleanTexDelimiters = (raw: string) => {
-  const s = raw.trim();
+  // Some component annotations double every escape, turning \% into a
+  // line break and a TeX comment. Preserve real matrix row separators.
+  const s = /\\\\%/.test(raw) && !/\\(?:begin|end)\b/.test(raw)
+    ? raw.trim().replace(/\\\\(?=[%a-zA-Z])/g, '\\') : raw.trim();
   if ((s.startsWith('$$') && s.endsWith('$$') && s.length > 4) || (s.startsWith('\\(') && s.endsWith('\\)')) || (s.startsWith('\\[') && s.endsWith('\\]')))
     return s.slice(2, -2).trim();
   return s.startsWith('$') && s.endsWith('$') && s.length > 2 ? s.slice(1, -1).trim() : s;
@@ -306,6 +310,13 @@ export function adapter(site: Site) {
   const editorText = (ed: HTMLElement) =>
     (ed instanceof HTMLTextAreaElement ? ed.value : ed.innerText).replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').trim();
 
+  const composerOf = (field: HTMLElement) =>
+    field.closest<HTMLElement>('form,input-area-v2,fieldset,[data-testid="chat-input-container"]')
+      ?? field.parentElement?.parentElement ?? field.parentElement!;
+  const hasPendingFiles = (field: HTMLElement) => [...composerOf(field).querySelectorAll<HTMLElement>(
+    '[data-testid*="remove-file"],[aria-label*="remove attachment" i],[aria-label*="remove file" i],[aria-label*="移除文件"],[aria-label*="移除附件"]'
+  )].some(isVisible);
+
   function draftState(text: string) {
     const ed = visible(site.editor);
     const draft = ed ? editorText(ed) : '';
@@ -376,28 +387,67 @@ export function adapter(site: Site) {
       (b) => isVisible(b) && !b.matches(':disabled,[aria-disabled=true]')
     );
 
-  async function submitPrompt({ text, markdownAttachment, temporary: privateMode, remoteId: expected }: Dispatch, beforeSend: () => void) {
+  async function submitPrompt({ text, markdownAttachment, attachments, temporary: privateMode, remoteId: expected }: Dispatch, beforeSend: () => void) {
     const editor = await until(() => visible(site.editor), '找不到输入框');
     if (draftState(text) === 'different') {
       if (!site.clearDraftOnConflict) throw Error('网页有其他草稿，已保留。请先处理该草稿或打开空白新对话');
       await clearEditor(editor);
       if (editorText(visible(site.editor) ?? editor) !== '') throw Error('未能清空网页已有草稿，请检查网页输入框后重试');
     }
+    const files = (attachments ?? []).map(({ name, type, base64 }) => {
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return new File([bytes], name, { type });
+    });
     if (markdownAttachment) {
+      let name = 'context.md';
+      while (files.some((f) => f.name === name)) name = '_' + name;
+      files.push(new File([markdownAttachment], name, { type: 'text/markdown' }));
+    }
+    const composer = () => composerOf(visible(site.editor) ?? editor);
+    const previews = () => {
+      const root = composer();
+      const labels = [...root.querySelectorAll<HTMLElement>('[title],[aria-label],img[alt]')]
+        .filter(isVisible)
+        .flatMap((el) => [el.title, el.getAttribute('aria-label'), el.getAttribute('alt')]);
+      return {
+        text: root.innerText,
+        labels,
+        images: [...root.querySelectorAll<HTMLElement>('img[src^="blob:"],img[src^="data:image/"]')].filter(isVisible).length,
+      };
+    };
+    if (hasPendingFiles(editor)) throw Error('网页输入框已有附件，请先处理后重试');
+    let confirmed = () => true;
+    if (files.length) {
+      const initial = previews();
+      const images = files.filter((f) => f.type.startsWith('image/')).length;
+      const hasName = (snapshot: typeof initial, name: string) =>
+        snapshot.text.includes(name) || snapshot.labels.some((s) => s?.includes(name));
+      confirmed = () => {
+        const current = previews();
+        if ([...composer().querySelectorAll<HTMLElement>('[role="alert"],[data-state="error"]')]
+          .some((el) => isVisible(el) && /失败|不支持|错误|过大|failed|unsupported|error|too large/i.test(el.innerText)))
+          throw Error('网页提示附件上传失败，未发送。请检查文件格式和大小');
+        return files.every((file) =>
+          (file.type.startsWith('image/') && current.images - initial.images >= images) ||
+          (hasName(current, file.name) && !hasName(initial, file.name))
+        ) && ![...composer().querySelectorAll<HTMLElement>('[role="progressbar"],[aria-busy="true"],progress')].some(isVisible);
+      };
       const data = new DataTransfer();
-      data.items.add(new File([markdownAttachment], 'context.md', { type: 'text/markdown' }));
-      const input = document.querySelector<HTMLInputElement>(site.file);
-      if (input) {
+      for (const file of files) data.items.add(file);
+      const input = composer().querySelector<HTMLInputElement>(site.file) ?? document.querySelector<HTMLInputElement>(site.file);
+      if (input && (input.multiple || files.length === 1)) {
         input.files = data.files;
         input.dispatchEvent(new Event('change', { bubbles: true }));
       } else editor.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
-      await until(() => document.body.innerText.includes('context.md') || visible('[title="context.md"],[aria-label*="context.md"]'), '未确认 context.md 已附加，未发送', 30000);
+      await until(confirmed, '未确认全部附件上传成功，未发送。请检查网页输入框中的附件', 60000);
     }
     if (draftState(text) === 'empty') await insertTextIntoEditor(visible(site.editor) ?? editor, text);
     const send = await until(
-      () => { const f = visible(site.editor); return f ? findSendButton(f) : undefined; },
+      () => { const f = visible(site.editor); return f && confirmed() ? findSendButton(f) : undefined; },
       '网页发送按钮不可用，请检查网页输入框和附件状态',
-      markdownAttachment ? 30000 : 8000
+      files.length ? 30000 : 8000
     );
     if (draftState(text) !== 'same') throw Error('网页输入与问题不符，已停止发送');
     if (expected && expected !== remoteId()) throw Error('会话状态发生变化，未发送');
@@ -408,7 +458,7 @@ export function adapter(site: Site) {
     triggerRealClick(send);
     if (LIVE_HOST_RE.test(location.hostname)) {
       await sleep(420);
-      if (draftState(text) === 'same' && !isNetBusy() && !visible(site.stop)) {
+      if (draftState(text) === 'same' && confirmed() && !isNetBusy() && !visible(site.stop)) {
         const liveEd = visible(site.editor);
         const liveBtn = liveEd ? findSendButton(liveEd) : undefined;
         const form = liveEd?.closest('form');
@@ -416,7 +466,7 @@ export function adapter(site: Site) {
           try { form.requestSubmit(liveBtn); } catch { if (liveBtn) triggerRealClick(liveBtn); }
         } else if (liveBtn) triggerRealClick(liveBtn);
         await sleep(260);
-        if (draftState(text) === 'same' && !isNetBusy() && liveEd) {
+        if (draftState(text) === 'same' && confirmed() && !isNetBusy() && liveEd) {
           focusAndPlaceCaret(liveEd, false);
           dispatchKey(liveEd, 'Enter', 13);
         }
@@ -438,13 +488,21 @@ export function adapter(site: Site) {
     const prev = new Set([...document.querySelectorAll<HTMLElement>(selector)].map(turnIdentity));
     return () => {
       const nodes = document.querySelectorAll<HTMLElement>(selector);
-      for (let i = nodes.length - 1; i >= 0; i--) if (!prev.has(turnIdentity(nodes[i]))) return nodes[i];
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const node = nodes[i];
+        if (prev.has(turnIdentity(node))) continue;
+        // A provider may match both the full turn and each individual Markdown chunk.
+        let turn = node;
+        for (let parent = node.parentElement?.closest<HTMLElement>(selector); parent && !prev.has(turnIdentity(parent)); parent = parent.parentElement?.closest<HTMLElement>(selector))
+          turn = parent;
+        return turn;
+      }
       return undefined;
     };
   }
 
   function cleanAndTurndown(el: HTMLElement, details?: Map<Element, string>): string {
-    const clone = el.cloneNode(true) as HTMLElement;
+    const clone = document.implementation.createHTMLDocument('').importNode(el, true);
     const origImgs = el.querySelectorAll<HTMLImageElement>('img');
     clone.querySelectorAll('img').forEach((img, i) => {
       const src = resolveImgSrc(origImgs[i]);
@@ -452,14 +510,16 @@ export function adapter(site: Site) {
       img.removeAttribute('srcset');
     });
     if (details?.size) {
-      const sel = '[data-d-component=box],[data-d-component=card]';
-      const boxes = el.querySelectorAll(sel);
-      clone.querySelectorAll(sel).forEach((box, i) => {
-        const block = details.get(boxes[i]);
-        if (block) {
-          box.setAttribute('data-chatbase-details', block);
-          box.textContent = 'details';
-        }
+      const direct = details.get(el);
+      if (direct) return direct;
+      const originals = el.querySelectorAll('*');
+      clone.querySelectorAll('*').forEach((node, i) => {
+        const block = details.get(originals[i]);
+        if (!block) return;
+        const slot = clone.ownerDocument.createElement('div');
+        slot.setAttribute('data-chatbase-details', block);
+        slot.textContent = 'details';
+        node.replaceWith(slot);
       });
     }
     Array.from(clone.querySelectorAll('button, a')).forEach((w) => {
@@ -476,7 +536,8 @@ export function adapter(site: Site) {
       }
       w.replaceWith(box);
     });
-    clone.querySelectorAll(`.sr-only,[class*="sr-only"],[data-testid*="thought"],${THOUGHT_OR_USER_RE}`).forEach((n) => n.remove());
+    clone.querySelectorAll(`.sr-only,[class*="sr-only"],[hidden],[data-testid*="thought"],[role=toolbar],${THOUGHT_OR_USER_RE}`).forEach((n) => n.remove());
+    clone.querySelectorAll('[data-d-component=divider]').forEach(n => n.replaceWith(clone.ownerDocument.createElement('hr')));
     return md
       .turndown(clone)
       .trim()
@@ -484,13 +545,29 @@ export function adapter(site: Site) {
       .trim();
   }
 
-  function extractFullTurnMarkdown(answer: HTMLElement, details?: Map<Element, string>): string {
-    const rawBodies = [...answer.querySelectorAll<HTMLElement>(site.body)].filter((b) => !b.closest(THOUGHT_OR_USER_RE));
-    const bodies = rawBodies.filter((b) => !rawBodies.some((o) => o !== b && b.contains(o)));
+  function responseBodies(answer: HTMLElement, rich = false) {
+    const selector = site.body + ',[data-dil-response],[data-message-author-role=assistant]';
+    if (answer.matches(selector) || !answer.querySelector(selector)) return [answer];
+    const bodies: HTMLElement[] = [];
+    const components = selector + ',[data-d-component],figure,canvas,iframe';
+    for (const node of answer.querySelectorAll<HTMLElement>(rich ? components + ',aside,table,section,div' : components)) {
+      if (node.closest(THOUGHT_OR_USER_RE + ',[hidden],.sr-only,[data-testid*="thought"],nav,footer,[role=toolbar]') ||
+          bodies.some(body => body.contains(node)) || getComputedStyle(node).display === 'none') continue;
+      if (!node.matches(components)) {
+        if (node.querySelector(selector) || node.querySelector('[data-testid*="action-button"],[role=toolbar]')) continue;
+        const css = getComputedStyle(node);
+        if (css.backgroundColor === 'rgba(0, 0, 0, 0)' && css.backgroundImage === 'none' &&
+            !node.matches('table,aside') && !css.display.includes('grid')) continue;
+      }
+      bodies.push(node);
+    }
+    return bodies.length ? bodies : [answer];
+  }
+
+  function extractFullTurnMarkdown(answer: HTMLElement, details?: Map<Element, string>, bodies = responseBodies(answer)): string {
     const standalone = [...answer.querySelectorAll<HTMLImageElement>('img')].filter(
       (img) => !bodies.some((b) => b.contains(img)) && !img.closest(`a[href*="/profile"],${THOUGHT_OR_USER_RE}`) && !isTinyIconOrAvatar(img, resolveImgSrc(img))
     );
-    if (!bodies.length && !standalone.length) return cleanAndTurndown(answer, details);
     const segments = [
       ...bodies.map((node) => ({ node, kind: 'body' as const })),
       ...standalone.map((node) => ({ node, kind: 'img' as const })),
@@ -506,28 +583,69 @@ export function adapter(site: Site) {
       .trim();
   }
 
-  async function capture(answer: HTMLElement, progress?: (n: number) => void) {
+  async function userContent(node: HTMLElement) {
+    const bubble = node.querySelector<HTMLElement>('[data-user-message-bubble], [data-message-author-role=user] .whitespace-pre-wrap') ?? node;
+    const copy = bubble.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll('button,.sr-only,script,style').forEach((n) => n.remove());
+    const text = copy.innerText || copy.textContent || '';
+    await prepareTurnImages(node);
+    const images = [...node.querySelectorAll('img')].flatMap((img) => {
+      const src = resolveImgSrc(img);
+      return isTinyIconOrAvatar(img, src) ? [] : [formatImgMd(img, src)];
+    });
+    return [text.trim(), ...images].filter(Boolean).join('\n\n');
+  }
+
+  async function capture(answer: HTMLElement, widgetFrame?: HTMLIFrameElement) {
     await prepareTurnImages(answer);
-    const { details, figures } = await captureInteractions(answer, cleanAndTurndown, progress);
-    const content = extractFullTurnMarkdown(answer, details);
-    return { content, figures: figures.filter((f) => content.includes(f.anchor)) };
+    const bodies = responseBodies(answer, true);
+    const { details, finish } = await captureInteractions(bodies, cleanAndTurndown, extractTexSource, widgetFrame);
+    // Opening an explanation can briefly mark the conversation busy, even in an old turn.
+    for (let i = 0; i < 12 && isNetBusy() && !visible(site.stop); i++) await sleep(150);
+    return finish(extractFullTurnMarkdown(answer, details, bodies));
   }
 
   const isAnswerStillGenerating = (answer: HTMLElement, state: string) =>
     state === 'STREAMING' ||
     isNetBusy() ||
-    !!answer.querySelector('.result-streaming,[data-is-streaming="true"],.streaming-animation,[role="progressbar"]') ||
-    [...answer.querySelectorAll<HTMLImageElement>('img')].some((img) => !img.complete && !isTinyIconOrAvatar(img, resolveImgSrc(img)));
+    !!answer.querySelector('.result-streaming,[data-is-streaming="true"],.streaming-animation,[role="progressbar"]:not([aria-valuenow])') ||
+    [...answer.querySelectorAll<HTMLImageElement>('img')].some((img) => img.loading !== 'lazy' && !img.complete && !isTinyIconOrAvatar(img, resolveImgSrc(img)));
 
   async function recapture(expected: string, question: string) {
-    const answer = [...document.querySelectorAll<HTMLElement>(site.answer)].at(-1);
-    const prompt = answer?.closest('[data-turn-key]')?.querySelector<HTMLElement>('[data-user-message-bubble]');
-    if (!answer || !prompt || !expected || expected !== remoteId() || !normalizeText(prompt.innerText).endsWith(normalizeText(question)) || isAnswerStillGenerating(answer, checkReadyState()))
-      throw Error('未匹配到已完成的最后一轮问答，请检查原网页');
-    const result = await capture(answer);
-    if (!answer.isConnected || expected !== remoteId()) throw Error('原网页会话已切换');
-    if (answer.querySelector('[data-dil-response] [data-d-component=card] [role=slider]') && !result.figures.length)
-      throw Error('交互图未完成加载，请保持原网页可见后再同步');
+    function inspect() {
+      if (!expected || expected !== remoteId() || temporary()) throw Error('原网页会话已切换或为临时对话');
+      const state = checkReadyState();
+      if (state === 'LOGIN_REQUIRED' || state === 'CAPTCHA_REQUIRED') throw Error(state);
+      if (state === 'STREAMING') throw Error('网页正在生成回复，请完成后再同步');
+      const turn = lastChatGPTTurn();
+      if (!turn) return { pending: '原网页尚未显示同一轮的提问和回答' };
+      const { prompt, answer } = turn;
+      if (answer.querySelector('[data-d-component=loading-block]')) return { pending: '原网页的图文卡片尚未加载完成' };
+      if (isAnswerStillGenerating(answer, state)) return { pending: '原网页的回复或图片仍在加载' };
+      if (!answer.textContent?.trim() && !answer.querySelector('img,svg,iframe,canvas,[data-d-component]')) return { pending: '原网页的回答尚为空' };
+      const signature = JSON.stringify([
+        answer.closest('[data-turn-key]')?.getAttribute('data-turn-key'), prompt.textContent,
+        answer.textContent, answer.querySelectorAll('table,[data-d-component]').length,
+        [...answer.querySelectorAll('img')].map(img => img.getAttribute('src')),
+      ]);
+      return { prompt, answer, signature };
+    }
+    // Retry incomplete pages in the worker, where background tab timer throttling cannot
+    // consume the entire retry window. Equivalent React remounts keep the same signature.
+    const first = inspect();
+    if (!first.answer) return { pending: first.pending };
+    await sleep(500);
+    const turn = inspect();
+    if (!turn.answer) return { pending: turn.pending };
+    if (turn.signature !== first.signature) return { pending: '原网页的问答内容仍在变化' };
+    const original = normalizeText(await userContent(turn.prompt));
+    const local = normalizeText(question);
+    if (!local || !(original === local || original.endsWith(' ' + local) || original.startsWith(local + ' ![')))
+      throw Error('未匹配到最后一轮提问，已保留本地记录');
+    const result = await capture(turn.answer);
+    const latest = inspect();
+    if (!latest.answer || latest.answer !== turn.answer || latest.prompt !== turn.prompt)
+      throw Error('读取时网页问答发生变化，已保留本地记录');
     return { ...result, remoteId: expected };
   }
 
@@ -579,7 +697,8 @@ export function adapter(site: Site) {
       const svg = answer.querySelector<SVGSVGElement>('svg[viewBox]:not(button svg,.katex svg,[aria-hidden=true])');
       frame = answer.querySelector('iframe');
       if (frame && !frame.srcdoc && !source) frame.contentWindow?.postMessage({ type: 'CHATBASE_CAPTURE' }, '*');
-      const html = frame?.srcdoc || source;
+      const markup = frame?.srcdoc || source;
+      const html = markup.length <= 2_000_000 && !/<script\b[^>]*\bsrc\s*=/i.test(markup) ? markup : '';
 
       const stillGenerating = isAnswerStillGenerating(answer, state);
       const lastNetAt = Number(document.documentElement?.dataset.chatbaseLastNetAt || 0);
@@ -592,18 +711,14 @@ export function adapter(site: Site) {
 
       const hasFooterDone = site.turnDone ? !!answer.querySelector(site.turnDone) : false;
       const requiredQuietMs = frame && !html ? 6000 : hasFooterDone ? 900 : isLive ? 9500 : 1500;
-      if (!(text || html || svg) || stillGenerating || Date.now() - changed < requiredQuietMs) return;
+      if (!(text || html || svg || frame || answer.querySelector('canvas,[data-d-component=card]')) || stillGenerating || Date.now() - changed < requiredQuietMs) return;
 
       finishing = true;
       stop();
-      let sampling = false;
-      const { content: finalText, figures } = await capture(answer, (n) => {
-        sampling = true;
-        onDelta(`${text}\n\n正在保存交互图，已读取 ${n} 个位置…`);
-      }).catch(() => ({ content: text, figures: [] }));
-      if (finalText && (sampling || finalText !== last)) onDelta((last = finalText));
+      const { content: finalText, figures } = await capture(answer, html && frame ? frame : undefined).catch(() => ({ content: text, figures: [] }));
+      if (finalText && finalText !== last) onDelta((last = finalText));
 
-      if (html || svg) {
+      if (html || (svg && !svg.closest('[data-dil-response]') && !figures.length)) {
         const svgW = svg ? svg.viewBox?.baseVal?.width || svg.clientWidth || 100 : 0;
         if (html || svgW >= 64) {
           onVisualWidget({
@@ -622,5 +737,10 @@ export function adapter(site: Site) {
     return stop;
   }
 
-  return { draftState, hasAnswers, trySpaNewChat, temporary, checkReadyState, startNewChat, submitPrompt, observeAssistantResponse, recapture, remoteId, ...picker };
+  function composerState(text: string) {
+    const field = visible(site.editor);
+    return field && location.hostname === 'chatgpt.com' && hasPendingFiles(field) ? 'different' : draftState(text);
+  }
+
+  return { draftState: composerState, hasAnswers, trySpaNewChat, temporary, checkReadyState, startNewChat, submitPrompt, observeAssistantResponse, recapture, remoteId, capture, userContent, ...picker };
 }

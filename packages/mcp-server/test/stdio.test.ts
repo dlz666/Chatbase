@@ -32,11 +32,14 @@ test('stdio exposes only tools and writes through the HTTP API', async (t) => {
     assert.ok(!result.isError, text);
     return JSON.parse(text);
   }
-  const threadId = 'th-quick-1',
-    messageId = 'm-q1';
+  const { createThread, addMessage } = await import('../../../apps/server/src/db.ts');
+  const threadId = createThread(null, 'stdio');
+  const messageId = addMessage(threadId, { role: 'user', rawContent: 'first message' });
   const tree = await call('list_course_tree', { includeUnfiled: true });
-  assert.ok(tree.unfiled.length);
-  const chapter = tree.courses[0].chapters[0];
+  assert.equal(tree.unfiled[0].id, threadId);
+  assert.deepEqual(tree.courses, []);
+  const course = await call('create_or_update_hierarchy', { level: 'course', title: 'Course' });
+  const chapter = await call('create_or_update_hierarchy', { level: 'chapter', parentId: course.id, title: 'Chapter' });
   const { id } = await call('create_or_update_hierarchy', {
     level: 'section',
     parentId: chapter.id,

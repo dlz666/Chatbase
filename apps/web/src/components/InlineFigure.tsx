@@ -1,7 +1,101 @@
-import React, { useEffect, useState } from 'react';
-import type { Figure } from '../../../../shared/bridge';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import katex from 'katex';
+import type { Figure, SampledFigure, StaticFigure } from '../../../../shared/bridge';
+import { oldDivider, plainSnapshot, safeStyle, snapshotControls, snapshotImage, snapshotLink, snapshotProperties, snapshotTags } from '../../../../shared/snapshot';
+import { DiagramView } from './DiagramView';
 import { api } from '../api';
 import { MathMarkdown } from './MathMarkdown';
+
+function safeSnapshot(source: string) {
+  // Template contents remain inert during parsing, including external images.
+  // Make the captured body a normal element so its canvas color survives parsing.
+  const parsed = document.createElement('template');
+  const body = /^\s*<body\b/i.test(source);
+  parsed.innerHTML = body ? source.replace(/<body\b/i, '<div').replace(/<\/body>\s*$/i, '</div>') : source;
+  const canvas = body ? parsed.content.firstElementChild as HTMLElement : null;
+  const root = document.createDocumentFragment();
+  let count = 0;
+  function copy(node: Node, depth: number): Node | undefined {
+    if (node instanceof Text) return document.createTextNode(node.data);
+    if (!(node instanceof HTMLElement) || node.matches('script,style,template,iframe,object,embed,link,meta,noscript') ||
+        depth > 70 || ++count > 14000) return;
+    const tag = node.localName;
+    if (tag === 'input' && !node.matches('[type=range],[type=checkbox],[type=radio],[type=button]')) return;
+    const out = document.createElement(snapshotTags.has(tag) ? tag : 'span');
+    for (const { name, value } of [...node.attributes]) {
+      if (name === 'style') {
+        for (const property of snapshotProperties) {
+          const v = node.style.getPropertyValue(property).trim();
+          if (safeStyle(property, v)) out.style.setProperty(property, v);
+        }
+      } else if (/^aria-(?:label|checked|pressed|selected|valuemin|valuemax|valuenow|valuetext|disabled)$/.test(name) ||
+          /^(?:role|alt|colspan|rowspan|min|max|step|value|type|start)$/.test(name)) {
+        out.setAttribute(name, value.slice(0, 512));
+      } else if (['disabled','checked','selected','multiple','open','reversed'].includes(name)) {
+        out.setAttribute(name, '');
+      } else if (tag === 'img' && name === 'src' && snapshotImage.test(value)) {
+        out.setAttribute('src', value);
+      } else if (tag === 'a' && name === 'href' && snapshotLink(value)) {
+        out.setAttribute('href', value);
+        out.setAttribute('target', '_blank');
+        out.setAttribute('rel', 'noopener noreferrer');
+      }
+    }
+    if (out.matches(snapshotControls)) {
+      out.setAttribute('aria-disabled', 'true');
+      if (out.matches('button,input,select')) out.setAttribute('disabled', '');
+    }
+    const tex = node.getAttribute('data-tex');
+    if (tex && tex.length < 16000) {
+      try {
+        katex.render(tex, out, { displayMode: node.hasAttribute('data-display'), throwOnError: false, trust: false });
+        return out;
+      } catch { /* Retain readable TeX below. */ }
+    }
+    for (const child of node.childNodes) {
+      const safe = copy(child, depth + 1);
+      if (safe) out.append(safe);
+    }
+    return out;
+  }
+  for (const child of (canvas ?? parsed.content).childNodes) {
+    const safe = copy(child, 0);
+    if (safe) root.append(safe);
+  }
+  return { root, background: canvas?.style.backgroundColor || '' };
+}
+
+export const StaticFigureView = React.memo(function StaticFigureView({ figure }: { figure: StaticFigure }) {
+  const viewport = useRef<HTMLElement>(null);
+  const page = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const frame = viewport.current!, content = page.current!;
+    const { root, background } = safeSnapshot(figure.html);
+    content.replaceChildren(root);
+    content.style.backgroundColor = background;
+    // Preserve the relationship between grid tracks, text metrics and absolute
+    // positions. Only the outer canvas scales, never the individual children.
+    const fit = () => {
+      const scale = Math.min(1, Math.max(.65, frame.clientWidth / figure.width));
+      content.style.transform = 'scale(' + scale + ')';
+      const bounds = content.parentElement!;
+      bounds.style.width = Math.ceil(figure.width * scale) + 'px';
+      bounds.style.height = Math.ceil(content.offsetHeight * scale) + 'px';
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe(frame);
+    observer.observe(content);
+    fit();
+    return () => observer.disconnect();
+  }, [figure]);
+  return (
+    <figure ref={viewport} className="study-static-figure" style={{ width: 'min(100%, ' + figure.width + 'px)' }}>
+      <div className="study-static-bounds">
+        <div ref={page} className="study-static-content" style={{ width: figure.width }} />
+      </div>
+    </figure>
+  );
+});
 
 const figureCache = new Map<string, Figure[]>();
 
@@ -35,19 +129,29 @@ export const MessageBody = React.memo(function MessageBody({
   }, [figureSetId]);
 
   if (!data || data.id !== figureSetId) return <MathMarkdown {...props} />;
-  let tail = props.content;
   const parts: React.ReactNode[] = [];
+  let sourceCursor = 0;
   for (const [index, figure] of data.figures.entries()) {
-    const pos = tail.indexOf(figure.anchor);
-    if (pos === -1) continue;
-    if (pos) parts.push(<MathMarkdown key={index} {...props} content={tail.slice(0, pos)} />);
-    parts.push(<InlineFigure key={data.id + index} figure={figure} {...props} />);
-    tail = tail.slice(pos + figure.anchor.length);
+    const offset = 'html' in figure ? figure.offset : undefined;
+    const pos = offset !== undefined && offset >= sourceCursor && props.content.startsWith(figure.anchor, offset)
+      ? offset : props.content.indexOf(figure.anchor, sourceCursor);
+    if (pos < sourceCursor) continue;
+    if ('html' in figure && plainSnapshot(figure, props.content, pos)) continue;
+    if (props.content.slice(sourceCursor, pos).trim())
+      parts.push(<MathMarkdown key={index} {...props} content={props.content.slice(sourceCursor, pos)} />);
+    parts.push('html' in figure && oldDivider(figure)
+      ? <hr key={data.id + index} className="border-[var(--border-subtle)]" />
+      : 'html' in figure
+      ? <StaticFigureView key={data.id + index} figure={figure} />
+      : 'layout' in figure
+      ? <DiagramView key={data.id + index} figure={figure} {...props} />
+      : <InlineFigure key={data.id + index} figure={figure} {...props} />);
+    sourceCursor = pos + figure.anchor.length;
   }
   return (
-    <div className="space-y-4">
+    <div className="flex min-w-0 flex-col gap-4">
       {parts}
-      {tail.trim() && <MathMarkdown {...props} content={tail} />}
+      {props.content.slice(sourceCursor).trim() && <MathMarkdown {...props} content={props.content.slice(sourceCursor)} />}
     </div>
   );
 });
@@ -56,7 +160,7 @@ function InlineFigure({
   figure,
   annotations,
   onSelectAnnotation,
-}: { figure: Figure } & React.ComponentProps<typeof MathMarkdown>) {
+}: { figure: SampledFigure } & React.ComponentProps<typeof MathMarkdown>) {
   const { frames, rows, initial } = figure;
   const [index, setIndex] = useState(() =>
     Math.max(

@@ -5,6 +5,7 @@
 <script type="module">
 import gpt from '../src/adapters/chatgpt.adapter.ts';
 import gemini from '../src/adapters/gemini.adapter.ts';
+import claude from '../src/adapters/claude.adapter.ts';
 
 const page = document.querySelector('main');
 const log = document.querySelector('pre');
@@ -50,6 +51,38 @@ async function exercise(site, markup, response, draft, shouldSubmit) {
 }
 const form = '<form><div data-composer-input><div class="ProseMirror" contenteditable="true" role="textbox"></div></div><button type="submit" aria-label="Send">Send</button></form>';
 const quill = '<rich-textarea><div class="ql-editor" contenteditable="true"></div></rich-textarea><gem-icon-button class="send-button submit"><button type="submit" aria-label="发送">发送</button></gem-icon-button>';
+for (const [site, markup, provider] of [
+  [gpt, form, 'ChatGPT'],
+  [gemini, '<form>' + quill + '</form>', 'Gemini'],
+  [claude, form.replace('aria-label="Send"', 'aria-label="Send message"'), 'Claude'],
+]) {
+  page.innerHTML = markup;
+  const root = page.querySelector('form');
+  const editor = root.querySelector('[contenteditable]');
+  editor.innerText = question;
+  root.insertAdjacentHTML('beforeend', '<input type="file" multiple hidden><progress></progress>');
+  const input = root.querySelector('input');
+  input.onchange = () => {
+    for (const f of input.files) root.appendChild(document.createElement('span')).textContent = f.name;
+    setTimeout(() => root.querySelector('progress').remove(), 250);
+  };
+  let clicked = false;
+  root.querySelector('button').onclick = e => { e.preventDefault(); clicked = !root.querySelector('progress'); };
+  await site.submitPrompt({text: question, markdownAttachment:'history',
+    attachments:[{name:'讲义.pdf',type:'application/pdf',base64:'AP8='}]}, () => {});
+  check(clicked && input.files[0].name === '讲义.pdf' && input.files[0].type === 'application/pdf'
+    && new Uint8Array(await input.files[0].arrayBuffer())[1] === 255
+    && await input.files[1].text() === 'history', provider + ' course file + context.md');
+}
+page.innerHTML = form;
+const failedForm = page.querySelector('form');
+failedForm.insertAdjacentHTML('beforeend', '<input type="file" hidden>');
+failedForm.querySelector('input').onchange = () => failedForm.insertAdjacentHTML('beforeend', '<div role="alert">file.pdf 上传失败</div>');
+let submitted = false;
+failedForm.onsubmit = (e) => { e.preventDefault(); submitted = true; };
+const failed = await gpt.submitPrompt({text: question, attachments:[{name:'file.pdf',type:'application/pdf',base64:'AQ=='}]},
+  () => { submitted = true; }).then(() => '', (e) => e.message);
+check(!submitted && failed.includes('上传失败'), 'no question submitted after attachment error');
 await exercise(gpt, form, '<div data-turn-key="1"><div data-chatgpt-assistant-response><div data-response-body>OK</div></div></div>', '', true);
 await exercise(gpt, form, '', 'other', false);
 await exercise(gemini, quill, '<model-response><message-content>OK</message-content></model-response>', question, true);

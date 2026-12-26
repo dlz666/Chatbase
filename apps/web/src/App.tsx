@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Layers, MessageSquarePlus, Moon, PanelLeft, Plus, Sun } from 'lucide-react';
+import { ChevronDown, ExternalLink, Layers, MessageSquarePlus, Moon, PanelLeft, Plus, Sun } from 'lucide-react';
+import { PROVIDER_META } from './types/study';
 import { useKnowledgeBase } from './api';
 import { ConversationView } from './components/ConversationView';
 import { HierarchyDialog, HierarchyModalConfig } from './components/HierarchyDialog';
@@ -68,11 +69,11 @@ export function App() {
   const rightPanel = usePanelWidth('chatbase-right-drawer-width', 420, 320, 820, 'right');
   const modelPicker = useModelPicker();
 
-  const { courses, threads, run, streams, online, bridgeVersion, error, setError } = useKnowledgeBase();
-  const [activeCourseId, setActiveCourseId] = useState('course-em');
-  const [activeSectionId, setActiveSectionId] = useState<string | null>('sec-5-2');
+  const { loaded, courses, threads, materials = [], run, streams, online, bridgeVersion, error, setError } = useKnowledgeBase();
+  const [activeCourseId, setActiveCourseId] = useState<string | null>(null);
+  const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(
-    () => localStorage.getItem('chatbase-thread') ?? 'th-5-2-concept'
+    () => localStorage.getItem('chatbase-thread')
   );
   const [viewMode, setViewMode] = useState<'thread' | 'section'>('thread');
   const [siblingDropdownOpen, setSiblingDropdownOpen] = useState(false);
@@ -86,6 +87,16 @@ export function App() {
 
   const activeThread = useMemo(() => threads.find((t) => t.id === activeThreadId) ?? null, [threads, activeThreadId]);
 
+  const restored = useRef(false);
+  useEffect(() => {
+    if (!loaded || restored.current) return;
+    restored.current = true;
+    if (!activeThread) {
+      localStorage.removeItem('chatbase-thread');
+      setActiveThreadId(threads[0]?.id ?? null);
+    }
+  }, [loaded, activeThread, threads]);
+
   useEffect(() => {
     if (!activeThread) return;
     localStorage.setItem('chatbase-thread', activeThread.id);
@@ -93,7 +104,7 @@ export function App() {
   }, [activeThread?.id, activeThread?.courseId]);
 
   const activeLocation = useMemo(() => {
-    const targetSecId = viewMode === 'section' ? activeSectionId : (activeThread?.sectionId ?? activeSectionId);
+    const targetSecId = viewMode === 'section' ? activeSectionId : activeThread?.sectionId;
     for (const c of courses) {
       for (const ch of c.chapters) {
         for (const sec of ch.sections) {
@@ -101,14 +112,11 @@ export function App() {
         }
       }
     }
-    const course = courses.find((c) => c.id === activeCourseId) ?? courses[0];
-    const chapter = course?.chapters[0] ?? { id: 'ch-empty', code: '第一章', title: '未命名章节', sections: [] };
-    const section = chapter.sections[0] ?? { id: 'sec-empty', code: '1.1', title: '未命名小节', description: '' };
-    return { course, chapter, section };
-  }, [courses, activeCourseId, activeSectionId, activeThread, viewMode]);
+    return null;
+  }, [courses, activeSectionId, activeThread, viewMode]);
 
   const siblingThreads = useMemo(() => {
-    const secId = viewMode === 'section' ? activeLocation.section.id : activeThread?.sectionId;
+    const secId = activeLocation?.section.id;
     return secId ? threads.filter((t) => t.sectionId === secId) : [];
   }, [threads, activeLocation, activeThread, viewMode]);
 
@@ -144,6 +152,7 @@ export function App() {
 
   const openNew = (id: string) => {
     setFailedDraft(null);
+    setSiblingDropdownOpen(false);
     setActiveThreadId(id);
     setViewMode('thread');
     setSideChatOpen(false);
@@ -158,8 +167,8 @@ export function App() {
     () => ({
       selectSection,
       selectThread,
-      newQuickChat: async () => {
-        const res = await run('create_thread', { sectionId: null, title: '新聊天' });
+      newQuickChat: async (parentId = null) => {
+        const res = await run('create_thread', { parentId, title: '新聊天' });
         if (res) openNew(res.id);
       },
       pin: (kind, id) => void run('pin', { kind, id }),
@@ -193,7 +202,7 @@ export function App() {
           setSideChatOpen(false);
         }
       },
-      moveNode: (kind, id, targetParentId) => void run('move_node', { kind, id, targetParentId }),
+      moveNode: async (kind, id, targetParentId) => !!(await run('move_node', { kind, id, targetParentId })),
       renameThread: (t: ConversationThread) =>
         setHierarchyModal({
           title: '编辑对话标题',
@@ -201,13 +210,20 @@ export function App() {
           initialName: t.title,
           onConfirm: ({ name }) => void run('rename', { threadId: t.id, title: name }),
         }),
+      openOriginal: (id, { provider, url }) => {
+        if (provider === 'chatgpt-web' && bridgeVersion !== null) {
+          void run<{ opened: true }>('open_chatgpt', { threadId: id });
+        } else {
+          window.open(url, '_blank', 'noopener,noreferrer');
+        }
+      },
       openMcpModal: () => setMcpModalOpen(true),
       collapse: () => setSidebarOpen(false),
     }),
-    [selectSection, selectThread, run, courses, activeThreadId, threads]
+    [selectSection, selectThread, run, courses, activeThreadId, threads, bridgeVersion]
   );
 
-  type Question = { content: string; provider: AIProviderId; model?: string; thinkingLevel?: string; quote?: SideChatContextQuote | null };
+  type Question = { content: string; provider: AIProviderId; model?: string; thinkingLevel?: string; materialIds?: string[]; quote?: SideChatContextQuote | null };
   const sendMain = (params: Question) => run('send', { threadId, ...params, temporary: temporary() });
   const sendSide = (params: Question) => run('send', { threadId, ...params, side: true, temporary: temporary() });
 
@@ -220,8 +236,8 @@ export function App() {
     }
   };
 
-  const openSideWithQuote = (messageId: string, selectedText: string, initialPrompt?: string) => {
-    const quote = selectedText === '当前主对话上下文' ? null : { messageId, text: selectedText };
+  const openSideWithQuote = (messageId: string | null, selectedText: string, initialPrompt?: string) => {
+    const quote = messageId ? { messageId, text: selectedText } : null;
     setSideChatQuote(quote);
     setSideChatOpen(true);
     setRightTab('sidechat');
@@ -236,7 +252,7 @@ export function App() {
     }
   };
 
-  if (!courses.length) {
+  if (!loaded) {
     return <div className="p-4 text-sm">{error || (online ? '正在载入知识库…' : '正在连接本地服务 127.0.0.1:4318…')}</div>;
   }
 
@@ -273,7 +289,7 @@ export function App() {
               </button>
             )}
 
-            {viewMode === 'thread' && activeThread?.sectionId ? (
+            {viewMode === 'thread' && activeThread && activeLocation ? (
               <div className="flex items-center gap-1.5 flex-1 min-w-0 text-[14px]">
                 <button
                   type="button"
@@ -325,16 +341,30 @@ export function App() {
                   )}
                 </div>
               </div>
-            ) : viewMode === 'thread' && activeThread ? (
-              <span className="text-[14px] font-medium truncate">{activeThread.title}</span>
-            ) : (
+            ) : viewMode === 'section' && activeLocation ? (
               <div className="text-[14px] text-[var(--text-secondary)] font-medium truncate">
                 {activeLocation.chapter.code} · {activeLocation.section.code} {activeLocation.section.title}
               </div>
+            ) : (
+              <span className="text-[14px] font-medium truncate">{activeThread?.title ?? 'Chatbase'}</span>
             )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {viewMode === 'thread' && activeThread?.originals?.map(({ provider, url }) => (
+              <a key={provider} href={url} target="_blank" rel="noopener noreferrer"
+                onClick={(event) => {
+                  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                  event.preventDefault();
+                  sidebarActions.openOriginal(activeThread.id, { provider, url });
+                }}
+                title={`打开 ${PROVIDER_META[provider].shortLabel} 原对话`}
+                aria-label={`打开 ${PROVIDER_META[provider].shortLabel} 原对话`}
+                className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]">
+                <ExternalLink size={15} />
+                <span className="hidden sm:inline">{activeThread.originals?.length === 1 ? '原对话' : PROVIDER_META[provider].shortLabel}</span>
+              </a>
+            ))}
             {viewMode === 'thread' && activeThread && (
               <button
                 type="button"
@@ -383,7 +413,7 @@ export function App() {
         </header>
 
         <div className="flex-1 min-h-0">
-          {viewMode === 'section' && activeLocation.section.id !== 'sec-empty' ? (
+          {viewMode === 'section' && activeLocation ? (
             <SectionHubView
               course={activeLocation.course}
               chapter={activeLocation.chapter}
@@ -397,6 +427,9 @@ export function App() {
             <ConversationView
               key={activeThread.id}
               thread={activeThread}
+              courses={courses}
+              materials={materials.filter((file) => file.courseId === activeThread.courseId)}
+              onMove={(parentId) => sidebarActions.moveNode('thread', activeThread.id, parentId)}
               stream={streams[threadId + '/main']}
               failedDraft={failedDraft?.id === threadId && !activeThread.messages.length ? failedDraft.text : undefined}
               modelPicker={modelPicker}
@@ -422,7 +455,7 @@ export function App() {
               onAdoptArenaReply={(params) => run('adopt', { threadId, ...params })}
             />
           ) : (
-            <button className="p-5" onClick={sidebarActions.newQuickChat}>新聊天</button>
+            <button className="p-5" onClick={() => sidebarActions.newQuickChat()}>新聊天</button>
           )}
         </div>
       </main>

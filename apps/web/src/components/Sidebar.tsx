@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  Download,
+  ExternalLink,
   Folder,
   FolderOpen,
   Layers,
@@ -20,8 +22,11 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { PROVIDER_META } from '../types/study';
 import type { ChapterNode, ConversationThread, CourseNode, SectionNode, TimeBucket } from '../types/study';
 import { ResizeHandle } from './ui';
+import { HistoryDialog } from './HistoryDialog';
+import { groupKey, PINNED, sortThreads, useThreadDrag } from './useThreadDrag';
 
 export type ContextMenuTarget =
   | { kind: 'course'; course: CourseNode }
@@ -32,12 +37,13 @@ export type ContextMenuTarget =
 export interface SidebarActions {
   selectSection: (courseId: string, sectionId: string) => void;
   selectThread: (threadId: string) => void;
-  newQuickChat: () => void;
+  newQuickChat: (parentId?: string | null) => void;
   pin: (kind: 'thread' | 'section', id: string) => void;
   editFolder: (level: 'course' | 'chapter' | 'section', parentId?: string, item?: CourseNode | ChapterNode | SectionNode, initialCode?: string) => void;
   deleteNode: (kind: 'course' | 'chapter' | 'section' | 'thread', id: string) => void;
-  moveNode: (kind: 'chapter' | 'section' | 'thread', id: string, targetParentId: string | null) => void;
+  moveNode: (kind: 'chapter' | 'section' | 'thread', id: string, targetParentId: string | null) => Promise<boolean>;
   renameThread: (thread: ConversationThread) => void;
+  openOriginal: (threadId: string, link: NonNullable<ConversationThread['originals']>[number]) => void;
   openMcpModal: () => void;
   collapse: () => void;
 }
@@ -48,7 +54,7 @@ interface SidebarProps {
   onStartResize: (e: React.MouseEvent) => void;
   onResetWidth: () => void;
   courses: CourseNode[];
-  activeCourseId: string;
+  activeCourseId: string | null;
   threads: ConversationThread[];
   activeSectionId: string | null;
   activeThreadId: string | null;
@@ -79,12 +85,20 @@ export const Sidebar = React.memo(function Sidebar({
   const [searchQuery, setSearchQuery] = useState('');
   const [appMenuOpen, setAppMenuOpen] = useState(false);
   const [bridgeInfoOpen, setBridgeInfoOpen] = useState(false);
-  const [collapsedCourses, setCollapsedCourses] = useState<Record<string, boolean>>({ 'course-la': false });
-  const [collapsedChapters, setCollapsedChapters] = useState<Record<string, boolean>>({ 'ch-4': true });
-  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({ 'sec-5-2': true, 'sec-la-6-2': true });
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [collapsedCourses, setCollapsedCourses] = useState<Record<string, boolean>>({});
+  const [collapsedChapters, setCollapsedChapters] = useState<Record<string, boolean>>({});
+  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({});
+  const [collapsedResults, setCollapsedResults] = useState<Record<string, boolean>>({});
   const [floatingMenu, setFloatingMenu] = useState<{ target: ContextMenuTarget; x: number; y: number } | null>(null);
   const [moveSubmenuOpen, setMoveSubmenuOpen] = useState(false);
   const [hits, setHits] = useState<Set<string>>(new Set());
+  const drag = useThreadDrag(async (id, parentId) => {
+    const moved = await actions.moveNode('thread', id, parentId);
+    if (moved && parentId && allSectionsFlat.some(({ section }) => section.id === parentId))
+      setExpandedSections((prev) => ({ ...prev, [parentId]: true }));
+    return moved;
+  });
 
   useEffect(() => {
     if (!floatingMenu) return setMoveSubmenuOpen(false);
@@ -94,6 +108,12 @@ export const Sidebar = React.memo(function Sidebar({
   }, [floatingMenu]);
 
   const q = searchQuery.trim().toLowerCase();
+  useEffect(() => setCollapsedResults({}), [q]);
+
+  // Search opens matching paths without changing the normal tree's expansion state.
+  const setSearchCollapsed = (id: string, collapsed: boolean) =>
+    setCollapsedResults((p) => ({ ...p, [id]: collapsed }));
+
   useEffect(() => {
     let active = true;
     setHits(new Set());
@@ -107,18 +127,33 @@ export const Sidebar = React.memo(function Sidebar({
   }, [q, threads]);
 
   const matchesThread = (t: ConversationThread) => !q || hits.has(t.id) || t.title.toLowerCase().includes(q);
+  const matchesSection = (section: SectionNode) =>
+    section.title.toLowerCase().includes(q) ||
+    section.code.toLowerCase().includes(q) ||
+    children(section.id).some(matchesThread);
+  const matchesChapter = (chapter: ChapterNode) =>
+    chapter.title.toLowerCase().includes(q) ||
+    chapter.code.toLowerCase().includes(q) ||
+    children(chapter.id).some(matchesThread) || chapter.sections.some(matchesSection);
+  const matchesCourse = (course: CourseNode) =>
+    course.title.toLowerCase().includes(q) || children(course.id).some(matchesThread) || course.chapters.some(matchesChapter);
 
-  const { pinnedThreads, unfiledThreads, threadsBySection } = useMemo(() => {
-    const pinned: ConversationThread[] = [];
-    const unfiled: ConversationThread[] = [];
-    const bySec = new Map<string, ConversationThread[]>();
+  const { pinnedThreads, threadsByParent } = useMemo(() => {
+    const pinnedThreads = threads.filter((t) => t.pinned);
+    const threadsByParent = new Map<string | null, ConversationThread[]>();
     for (const t of threads) {
-      if (t.pinned) pinned.push(t);
-      if (t.sectionId === null) unfiled.push(t);
-      else (bySec.get(t.sectionId) ?? bySec.set(t.sectionId, []).get(t.sectionId)!).push(t);
+      const group = threadsByParent.get(t.parentId);
+      if (group) group.push(t);
+      else threadsByParent.set(t.parentId, [t]);
     }
-    return { pinnedThreads: pinned, unfiledThreads: unfiled, threadsBySection: bySec };
-  }, [threads]);
+    sortThreads(pinnedThreads, drag.order[PINNED]);
+    for (const [id, items] of threadsByParent) sortThreads(items, drag.order[groupKey(id)]);
+    return { pinnedThreads, threadsByParent };
+  }, [threads, drag.order]);
+
+  const children = (id: string | null) => threadsByParent.get(id) ?? [];
+  const unfiledThreads = children(null);
+  const visibleUnfiled = unfiledThreads.filter(matchesThread);
 
   const { pinnedSections, allChaptersFlat, allSectionsFlat } = useMemo(() => {
     const pinned: { course: CourseNode; chapter: ChapterNode; section: SectionNode }[] = [];
@@ -136,6 +171,24 @@ export const Sidebar = React.memo(function Sidebar({
     return { pinnedSections: pinned, allChaptersFlat: chFlat, allSectionsFlat: secFlat };
   }, [courses]);
 
+  const current = viewMode === 'thread' ? threads.find((t) => t.id === activeThreadId) : undefined;
+  const currentChapter = current?.courseId && current.parentId !== current.courseId
+    ? allChaptersFlat.find(({ chapter }) =>
+        chapter.id === current.parentId || chapter.sections.some((s) => s.id === current.parentId)
+      )?.chapter.id
+    : undefined;
+  const currentCourse = current?.courseId;
+  const currentSection = current?.sectionId;
+  useEffect(() => {
+    if (currentCourse) setCollapsedCourses((p) => p[currentCourse] ? { ...p, [currentCourse]: false } : p);
+    if (currentChapter) setCollapsedChapters((p) => p[currentChapter] ? { ...p, [currentChapter]: false } : p);
+    if (currentSection) setExpandedSections((p) => p[currentSection] ? p : { ...p, [currentSection]: true });
+  }, [current?.id, currentCourse, currentChapter, currentSection]);
+
+  const revealChat = React.useCallback((row: HTMLDivElement | null) => {
+    row?.scrollIntoView({ block: 'nearest' });
+  }, []);
+
   const openMenu = (e: React.MouseEvent<HTMLButtonElement>, target: ContextMenuTarget) => {
     e.stopPropagation();
     const rect = e.currentTarget.getBoundingClientRect();
@@ -143,7 +196,7 @@ export const Sidebar = React.memo(function Sidebar({
     setFloatingMenu({
       target,
       x: Math.min(window.innerWidth - 220, rect.left - 4),
-      y: Math.min(window.innerHeight - 230, rect.bottom + 6),
+      y: Math.max(4, Math.min(window.innerHeight - 230 - (target.kind === 'thread' ? (target.thread.originals?.length ?? 0) * 38 : 0), rect.bottom + 6)),
     });
   };
 
@@ -167,17 +220,36 @@ export const Sidebar = React.memo(function Sidebar({
     </button>
   );
 
-  const renderChatRow = (th: ConversationThread, indent = 'pl-3', keyPrefix = 'row') => {
+  const newChatHere = (parentId: string) => {
+    setSearchQuery('');
+    setSearchOpen(false);
+    actions.newQuickChat(parentId);
+  };
+
+  const renderChatRow = (th: ConversationThread, list: 'section' | 'folder' | 'unfiled' | 'pinned' | 'timeline') => {
     const active = viewMode === 'thread' && activeThreadId === th.id;
     const menuOpen = isMenuOpen('thread', th.id);
+    const indent = list === 'section' ? 'pl-10' : list === 'folder' ? 'pl-8' : 'pl-3';
+    const pinned = list === 'pinned';
+    const items = pinned ? pinnedThreads : children(th.parentId);
     return (
       <div
-        key={`${keyPrefix}-${th.id}`}
+        key={th.id}
+        ref={active && list === 'folder' ? revealChat : undefined}
+        {...(list !== 'timeline' && drag.dropProps(th.parentId, items, { anchor: th, pinned }))}
+        data-dragging={drag.source?.id === th.id || undefined}
         className={`relative group rounded-[10px] flex items-center transition-colors ${
           active ? 'bg-[var(--bg-sidebar-active)] text-[var(--text-primary)]' : menuOpen ? 'bg-[var(--bg-sidebar-hover)] text-[var(--text-primary)]' : 'text-[var(--text-sidebar)] hover:bg-[var(--bg-sidebar-hover)]'
         }`}
       >
-        <button type="button" onClick={() => actions.selectThread(th.id)} className={`flex-1 min-w-0 ${indent} pr-2 py-[7px] text-left text-[14px] leading-[20px] font-normal cursor-pointer`}>
+        <button
+          type="button"
+          draggable
+          onDragStart={(event) => drag.start(event, th)}
+          onClick={() => actions.selectThread(th.id)}
+          title={`${th.title} · 拖动以整理对话`}
+          className={`flex-1 min-w-0 ${indent} pr-2 py-[7px] text-left text-[14px] leading-[20px] font-normal cursor-grab active:cursor-grabbing`}
+        >
           <span className="sidebar-fade-text block w-full">{th.title}</span>
         </button>
         <div className={`${menuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'} pr-1.5 shrink-0 flex items-center transition-opacity`}>
@@ -188,29 +260,29 @@ export const Sidebar = React.memo(function Sidebar({
   };
 
   const renderSection = (course: CourseNode, chapter: ChapterNode, section: SectionNode, keyPrefix = 'sec') => {
-    const secThreads = threadsBySection.get(section.id) ?? [];
-    if (q && !section.title.toLowerCase().includes(q) && !section.code.toLowerCase().includes(q) && !secThreads.some(matchesThread)) return null;
+    const secThreads = children(section.id);
+    if (q && !course.title.toLowerCase().includes(q) && !chapter.title.toLowerCase().includes(q) && !chapter.code.toLowerCase().includes(q) && !section.title.toLowerCase().includes(q) && !section.code.toLowerCase().includes(q) && !secThreads.some(matchesThread)) return null;
     const selected = viewMode === 'section' && activeSectionId === section.id;
-    const hasActive = secThreads.some((t) => viewMode === 'thread' && t.id === activeThreadId);
-    const expanded = !!q || !!expandedSections[section.id] || selected || hasActive;
+    const expanded = q ? !collapsedResults[section.id] : !!expandedSections[section.id];
     const menuOpen = isMenuOpen('section', section.id);
 
     return (
       <div key={`${keyPrefix}-${section.id}`} className="space-y-0.5">
         <div
-          className={`group flex items-center justify-between pl-4 pr-1.5 py-[7px] rounded-[10px] text-[14px] leading-[20px] transition-colors ${
+          {...drag.dropProps(section.id, secThreads)}
+          className={`group flex items-center justify-between pr-1.5 rounded-[10px] text-[14px] leading-[20px] transition-colors ${
             selected ? 'bg-[var(--bg-sidebar-active)] text-[var(--text-primary)]' : menuOpen ? 'bg-[var(--bg-sidebar-hover)] text-[var(--text-primary)]' : 'text-[var(--text-sidebar)] hover:bg-[var(--bg-sidebar-hover)]'
           }`}
         >
           <button
             type="button"
-            onClick={() => {
-              setExpandedSections((p) => ({ ...p, [section.id]: selected ? !expanded : true }));
-              actions.selectSection(course.id, section.id);
-            }}
-            className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
+            aria-expanded={expanded}
+            onClick={() => q
+              ? setSearchCollapsed(section.id, expanded)
+              : setExpandedSections((p) => ({ ...p, [section.id]: !p[section.id] }))}
+            className="flex-1 min-w-0 flex items-center gap-2.5 pl-4 py-[9px] text-left cursor-pointer"
           >
-            {expanded && secThreads.length > 0 ? (
+            {expanded ? (
               <FolderOpen className="w-[16px] h-[16px] stroke-[1.65] text-[var(--text-secondary)] shrink-0" />
             ) : (
               <Folder className="w-[16px] h-[16px] stroke-[1.65] text-[var(--text-muted)] shrink-0" />
@@ -224,7 +296,7 @@ export const Sidebar = React.memo(function Sidebar({
               onClick={(e) => {
                 e.stopPropagation();
                 setExpandedSections((p) => ({ ...p, [section.id]: true }));
-                actions.selectSection(course.id, section.id);
+                newChatHere(section.id);
               }}
               className={CIRCLE_BTN}
               title="在本节新建对话"
@@ -233,7 +305,7 @@ export const Sidebar = React.memo(function Sidebar({
             </button>
           </div>
         </div>
-        {expanded && secThreads.filter(matchesThread).map((th) => renderChatRow(th, 'pl-10', `${keyPrefix}-th`))}
+        {expanded && secThreads.filter(matchesThread).map((th) => renderChatRow(th, 'section'))}
       </div>
     );
   };
@@ -246,6 +318,7 @@ export const Sidebar = React.memo(function Sidebar({
       const { course, chapter, section } = t;
       return {
         primary: [
+          { icon: <Layers className="w-4 h-4 text-[var(--text-secondary)]" />, label: '打开小节页', run: () => actions.selectSection(course.id, section.id) },
           { icon: <Pin className="w-4 h-4 text-[var(--text-secondary)]" />, label: section.pinned ? '取消置顶小节' : '置顶小节', run: () => actions.pin('section', section.id) },
           { icon: <Settings className="w-4 h-4 text-[var(--text-secondary)]" />, label: '编辑小节', run: () => actions.editFolder('section', chapter.id, section) },
         ],
@@ -254,7 +327,6 @@ export const Sidebar = React.memo(function Sidebar({
           options: allChaptersFlat.map((i) => ({ key: i.chapter.id, label: `${i.chapter.code} · ${i.chapter.title}`, disabled: i.chapter.id === chapter.id, run: () => actions.moveNode('section', section.id, i.chapter.id) })),
         },
         del: { label: '删除小节', run: () => actions.deleteNode('section', section.id) },
-        _c: course,
       };
     }
     if (t.kind === 'chapter') {
@@ -287,12 +359,17 @@ export const Sidebar = React.memo(function Sidebar({
       primary: [
         { icon: <Pin className="w-4 h-4 text-[var(--text-secondary)]" />, label: thread.pinned ? '取消置顶' : '置顶对话', run: () => actions.pin('thread', thread.id) },
         { icon: <Settings className="w-4 h-4 text-[var(--text-secondary)]" />, label: '编辑标题', run: () => actions.renameThread(thread) },
+        ...(thread.originals ?? []).map((link) => ({
+          icon: <ExternalLink size={16} className="text-[var(--text-secondary)]" />,
+          label: `打开 ${PROVIDER_META[link.provider].shortLabel} 原对话`,
+          run: () => actions.openOriginal(thread.id, link),
+        })),
       ],
       move: {
         label: '移至分区',
         options: [
-          ...allSectionsFlat.map((i) => ({ key: i.section.id, label: `${i.section.code} ${i.section.title}`, disabled: i.section.id === thread.sectionId, run: () => actions.moveNode('thread', thread.id, i.section.id) })),
-          ...(thread.sectionId !== null ? [{ key: '__unfiled__', label: '移至未归档', disabled: false, muted: true, run: () => actions.moveNode('thread', thread.id, null) }] : []),
+          ...allSectionsFlat.map((i) => ({ key: i.section.id, label: `${i.section.code} ${i.section.title}`, disabled: i.section.id === thread.parentId, run: () => actions.moveNode('thread', thread.id, i.section.id) })),
+          ...(thread.parentId !== null ? [{ key: '__unfiled__', label: '移至未归档', disabled: false, muted: true, run: () => actions.moveNode('thread', thread.id, null) }] : []),
         ],
       },
       del: { label: '删除对话', run: () => actions.deleteNode('thread', thread.id) },
@@ -372,21 +449,29 @@ export const Sidebar = React.memo(function Sidebar({
       )}
 
       <div className="px-2 pb-2 space-y-0.5 shrink-0">
-        <button type="button" onClick={actions.newQuickChat} className={ROW_BTN}>
+        <button type="button" onClick={() => actions.newQuickChat()} className={ROW_BTN}>
           <SquarePen className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)] shrink-0" />
           <span>新聊天</span>
         </button>
         <button
           type="button"
           onClick={() => {
-            const sec = activeCourse?.chapters[1]?.sections[1] ?? activeCourse?.chapters[0]?.sections[0];
-            if (sec && activeCourse) actions.selectSection(activeCourse.id, sec.id);
+            if (!activeCourse) return actions.editFolder('course');
+            const sections = activeCourse.chapters.flatMap(ch => ch.sections);
+            const sec = sections.find(s => s.id === activeSectionId) ?? sections[0];
+            if (sec) actions.selectSection(activeCourse.id, sec.id);
+            else actions.editFolder('chapter', activeCourse.id);
           }}
           className={ROW_BTN}
         >
           <Layers className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)] shrink-0" />
-          <span>课程空间</span>
+          <span>{activeCourse ? '课程空间' : '新建课程'}</span>
         </button>
+        <button type="button" className={ROW_BTN} onClick={() => setHistoryOpen(true)}>
+          <Download className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)] shrink-0" />
+          <span>导入 ChatGPT 对话</span>
+        </button>
+        {historyOpen && <HistoryDialog onClose={() => setHistoryOpen(false)} onOpen={actions.selectThread} />}
         <div className="relative">
           <button type="button" onClick={() => setBridgeInfoOpen((v) => !v)} className={`${ROW_BTN} justify-between`}>
             <span className="flex items-center gap-3">
@@ -436,7 +521,7 @@ export const Sidebar = React.memo(function Sidebar({
                   </div>
                 </div>
                 {pinnedSections.map((p) => renderSection(p.course, p.chapter, p.section, 'pin-tl-sec'))}
-                {pinnedThreads.filter(matchesThread).map((th) => renderChatRow(th, 'pl-3', 'pin-tl'))}
+                {pinnedThreads.filter(matchesThread).map((th) => renderChatRow(th, 'pinned'))}
               </div>
             )}
             {TIME_BUCKETS.map((bucket) => {
@@ -445,7 +530,7 @@ export const Sidebar = React.memo(function Sidebar({
               return (
                 <div key={bucket} className="space-y-0.5 pt-1">
                   <div className="px-3 pb-1 text-[13px] font-medium text-[var(--text-muted)]">{bucket}</div>
-                  {items.map((th) => renderChatRow(th, 'pl-3', 'tl'))}
+                  {items.map((th) => renderChatRow(th, 'timeline'))}
                 </div>
               );
             })}
@@ -456,23 +541,33 @@ export const Sidebar = React.memo(function Sidebar({
               <div className="space-y-0.5 pt-2">
                 <div className="px-3 pb-1 text-[13px] font-medium text-[var(--text-muted)]">置顶</div>
                 {pinnedSections.map((p) => renderSection(p.course, p.chapter, p.section, 'pin-sec'))}
-                {pinnedThreads.map((th) => renderChatRow(th, 'pl-3', 'pin'))}
+                {pinnedThreads.map((th) => renderChatRow(th, 'pinned'))}
               </div>
             )}
 
-            {courses.map((course) => {
-              const courseCollapsed = !!collapsedCourses[course.id] && !q;
+            {courses.filter((course) => !q || matchesCourse(course)).map((course) => {
+              const courseCollapsed = !!(q ? collapsedResults : collapsedCourses)[course.id];
+              const collapseCourse = (collapsed: boolean) => q
+                ? setSearchCollapsed(course.id, collapsed)
+                : setCollapsedCourses((p) => ({ ...p, [course.id]: collapsed }));
               const courseMenuOpen = isMenuOpen('course', course.id);
+
               return (
                 <div key={course.id} className="space-y-1 pt-1.5">
-                  <div className={`group flex items-center justify-between pl-3 pr-1.5 py-[6px] rounded-[10px] transition-colors ${courseMenuOpen ? 'bg-[var(--bg-sidebar-hover)]' : 'hover:bg-[var(--bg-sidebar-hover)]'}`}>
+                  <div
+                    {...drag.dropProps(course.id, children(course.id), {
+                      expand: courseCollapsed ? () => collapseCourse(false) : undefined,
+                    })}
+                    className={`group flex items-center justify-between pl-3 pr-1.5 py-[6px] rounded-[10px] transition-colors ${courseMenuOpen ? 'bg-[var(--bg-sidebar-hover)]' : 'hover:bg-[var(--bg-sidebar-hover)]'}`}
+                  >
                     <button
                       type="button"
-                      onClick={() => setCollapsedCourses((p) => ({ ...p, [course.id]: !p[course.id] }))}
-                      className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-[14.5px] leading-[21px] font-semibold text-[var(--text-primary)]/95 group-hover:text-[var(--text-primary)] cursor-pointer"
+                      onClick={() => collapseCourse(!courseCollapsed)}
+                      aria-expanded={!courseCollapsed}
+                      className="flex-1 min-w-0 flex items-center gap-2 text-left text-[14.5px] leading-[21px] font-semibold text-[var(--text-primary)]/95 group-hover:text-[var(--text-primary)] cursor-pointer"
                     >
-                      {courseCollapsed && <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" />}
-                      <span className="sidebar-fade-text block w-full">{course.title}</span>
+                      {courseCollapsed ? <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" /> : <ChevronDown className="w-4 h-4 text-[var(--text-muted)] shrink-0" />}
+                      <span className="sidebar-fade-text block min-w-0 flex-1">{course.title}</span>
                     </button>
                     <div className={`${courseMenuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'} flex items-center gap-0.5 shrink-0 transition-opacity`}>
                       <MoreBtn active={courseMenuOpen} title="课程操作" target={{ kind: 'course', course }} />
@@ -481,10 +576,10 @@ export const Sidebar = React.memo(function Sidebar({
                         onClick={(e) => {
                           e.stopPropagation();
                           setCollapsedCourses((p) => ({ ...p, [course.id]: false }));
-                          actions.editFolder('chapter', course.id, undefined, `第${course.chapters.length + 1}章`);
+                          newChatHere(course.id);
                         }}
                         className={CIRCLE_BTN}
-                        title="新建章节"
+                        title="在本课程新建对话"
                       >
                         <Plus className="w-4 h-4" />
                       </button>
@@ -492,20 +587,28 @@ export const Sidebar = React.memo(function Sidebar({
                   </div>
 
                   {!courseCollapsed && (
-                    <div className="space-y-1">
-                      {course.chapters.map((chapter) => {
-                        const chapCollapsed = !!collapsedChapters[chapter.id] && !q;
+                    <div className="ml-2 border-l border-[var(--border-subtle)] pl-1.5 space-y-1">
+                      {children(course.id).filter(matchesThread).map((th) => renderChatRow(th, 'folder'))}
+                      {course.chapters.filter((chapter) => !q || course.title.toLowerCase().includes(q) || matchesChapter(chapter)).map((chapter) => {
+                        const chapCollapsed = !!(q ? collapsedResults : collapsedChapters)[chapter.id];
+                        const collapseChapter = (collapsed: boolean) => q
+                          ? setSearchCollapsed(chapter.id, collapsed)
+                          : setCollapsedChapters((p) => ({ ...p, [chapter.id]: collapsed }));
                         const chapMenuOpen = isMenuOpen('chapter', chapter.id);
                         return (
                           <div key={chapter.id} className="space-y-0.5">
                             <div
+                              {...drag.dropProps(chapter.id, children(chapter.id), {
+                                expand: chapCollapsed ? () => collapseChapter(false) : undefined,
+                              })}
                               className={`group flex items-center justify-between pl-2.5 pr-1.5 py-[6.5px] rounded-[10px] transition-colors ${
                                 chapMenuOpen ? 'bg-[var(--bg-sidebar-hover)] text-[var(--text-primary)]' : 'text-[var(--text-sidebar)]/90 hover:text-[var(--text-primary)] hover:bg-[var(--bg-sidebar-hover)]'
                               }`}
                             >
                               <button
                                 type="button"
-                                onClick={() => setCollapsedChapters((p) => ({ ...p, [chapter.id]: !p[chapter.id] }))}
+                                onClick={() => collapseChapter(!chapCollapsed)}
+                                aria-expanded={!chapCollapsed}
                                 className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-[14px] leading-[20px] font-medium cursor-pointer"
                               >
                                 {chapCollapsed ? <ChevronRight className="w-4 h-4 text-[var(--text-muted)] shrink-0" /> : <ChevronDown className="w-4 h-4 text-[var(--text-muted)] shrink-0" />}
@@ -518,17 +621,19 @@ export const Sidebar = React.memo(function Sidebar({
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     setCollapsedChapters((p) => ({ ...p, [chapter.id]: false }));
-                                    actions.editFolder('section', chapter.id, undefined, String(chapter.sections.length + 1));
+                                    setCollapsedCourses((p) => ({ ...p, [course.id]: false }));
+                                    newChatHere(chapter.id);
                                   }}
                                   className={CIRCLE_BTN}
-                                  title="在本章新建小节"
+                                  title="在本章新建对话"
                                 >
                                   <Plus className="w-3.5 h-3.5" />
                                 </button>
                               </div>
                             </div>
                             {!chapCollapsed && (
-                              <div className="space-y-0.5">
+                              <div className="ml-[7px] border-l border-[var(--border-subtle)] pl-1 space-y-0.5">
+                                {children(chapter.id).filter(matchesThread).map((th) => renderChatRow(th, 'folder'))}
                                 {chapter.sections.map((section) => renderSection(course, chapter, section))}
                               </div>
                             )}
@@ -541,15 +646,53 @@ export const Sidebar = React.memo(function Sidebar({
               );
             })}
 
-            {unfiledThreads.length > 0 && (
+            {(visibleUnfiled.length > 0 || (drag.source?.parentId && !q)) && (
               <div className="space-y-0.5 pt-1.5">
-                <div className="px-3 pb-1 text-[13.5px] font-medium text-[var(--text-muted)]">未归档</div>
-                {unfiledThreads.filter(matchesThread).map((th) => renderChatRow(th, 'pl-3', 'unfiled'))}
+                <div
+                  {...drag.dropProps(null, unfiledThreads)}
+                  className="px-3 py-1.5 rounded-[10px] text-[13.5px] font-medium text-[var(--text-muted)]"
+                >
+                  未归档
+                </div>
+                {visibleUnfiled.map((th) => renderChatRow(th, 'unfiled'))}
+              </div>
+            )}
+            {q && !courses.some(matchesCourse) && !visibleUnfiled.length && (
+              <div className="mx-2 mt-2 rounded-xl border border-dashed border-[var(--border-subtle)] px-3 py-5 text-center text-[12.5px] text-[var(--text-muted)]">
+                没有找到匹配的课程、章节或对话
               </div>
             )}
           </>
         )}
       </div>
+
+      {drag.source && (timelineMode || q) && (
+        <div className="absolute left-full top-14 z-40 w-64 max-h-[80vh] overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2 shadow-xl text-[13px]">
+          <div className="px-2 py-1 text-[var(--text-muted)]">拖到目录以移动对话</div>
+          {drag.source.parentId && (
+            <div {...drag.dropProps(null, unfiledThreads)} className="rounded-lg px-2 py-2">未归档</div>
+          )}
+          {courses.map((course) => (
+            <div key={course.id}>
+              <div {...drag.dropProps(course.id, children(course.id))} className="rounded-lg px-2 py-1.5 font-semibold">{course.title}</div>
+              {course.chapters.map((chapter) => (
+                <div key={chapter.id}>
+                  <div {...drag.dropProps(chapter.id, children(chapter.id))} className="rounded-lg px-2 py-1 text-xs text-[var(--text-muted)]">{chapter.code} · {chapter.title}</div>
+                  {chapter.sections.map((section) => (
+                    <div
+                      key={section.id}
+                      {...drag.dropProps(section.id, children(section.id))}
+                      className={`rounded-lg px-2 py-2 ${drag.source?.parentId === section.id ? 'opacity-50' : ''}`}
+                    >
+                      {section.code} {section.title}
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
 
       {floatingMenu && menuSpec && (
         <div

@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Chatbase · 通用组件快照</title>
+<main>
+  <article data-turn="user"><div data-message-author-role="user"><div class="whitespace-pre-wrap">概览电压和风扇设置</div></div></article>
+  <article data-turn="assistant"><div data-message-author-role="assistant">
+    <div class="markdown">设备状态概览</div>
+    <div data-dil-response>
+      <section data-d-component="card" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:12px;border:1px solid #aaa">
+        <h3 data-d-component="title">电源读数</h3>
+        <div style="display:flex;align-items:center"><span>Voltage</span><strong>12.4 V</strong></div>
+        <label>Output limit <input type="range" min="0" max="24" value="18" aria-label="Output limit"></label>
+        <div role="radiogroup" aria-label="Fan mode" style="display:flex">
+          <button role="radio" aria-checked="false">Quiet</button><button role="radio" aria-checked="true">Balanced</button><button role="radio" aria-checked="false" aria-disabled="true">Boost</button>
+        </div>
+        <label>Frequency <select><option>50 Hz</option><option selected>60 Hz</option></select></label>
+        <button disabled>Apply changes</button>
+      </section>
+      <div data-d-component="box" style="display:flex;gap:8px"><span>Fan speed</span><b>1450 RPM</b></div>
+    </div>
+    <div class="markdown">End of snapshot.</div>
+  </div></article>
+  <textarea id="prompt-textarea">Keep draft</textarea>
+</main>
+<pre>Running</pre>
+<script type="module">
+  import { adapter } from '../src/adapters/dom.ts';
+  const site = adapter({ session: /test\/(recapture)/, answer: '[data-message-author-role=assistant]', body: '.markdown', stop: '.stop', login: '.login', editor: 'textarea' });
+  const log = document.querySelector('pre');
+  try {
+    const result = await site.recapture('recapture', '概览电压和风扇设置');
+    const figure = result.figures.find(f => 'html' in f);
+    const json = JSON.stringify(result.figures);
+    const ok = figure && /Voltage/.test(json) && /value="18"/.test(figure.html) && /Balanced/.test(json) && /60 Hz/.test(json) && /Apply changes/.test(json) && /1450 RPM/.test(json) && figure.staticControls && /disabled/.test(figure.html) && result.staticCards >= 1 && /设备状态概览.*End of snapshot/s.test(result.content) && document.querySelector('textarea').value === 'Keep draft';
+    log.textContent = (ok ? 'PASS ' : 'FAIL ') + JSON.stringify(result);
+  } catch (e) { log.textContent = e.stack; }
+</script>

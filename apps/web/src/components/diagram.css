@@ -1,0 +1,70 @@
+.study-diagram {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-x: auto;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.study-diagram[data-static-controls] {
+  padding: 16px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+}
+.study-diagram [data-part] { min-width: 0; gap: 6px; border-radius: 8px; }
+.study-diagram [data-part=card] { border-radius: 16px; }
+.study-diagram [data-part=grid-item] { justify-content: center; padding: 8px; border-radius: 9px; }
+.study-diagram [data-part=icon] { align-self: center; font-weight: 600; }
+.study-diagram [data-part=divider], .study-diagram hr { border-top: 1px solid var(--border-strong); }
+.study-diagram [data-part=table] { width: 100%; border-collapse: collapse; }
+.study-diagram [data-part=tr] { border-bottom: 1px solid var(--border-subtle); }
+.study-diagram [data-part=td], .study-diagram [data-part=th] { padding: 5px 8px; vertical-align: top; }
+.study-diagram [data-part=caption] { font-size: 13px; opacity: .84; }
+.study-diagram [data-part=title] { font-size: 17px; font-weight: 600; }
+.study-diagram [data-part=svg] { width: 100%; align-items: center; }
+.study-diagram [data-part=svg] figure { margin: 0; }
+.study-diagram [data-part=svg] img { max-width: 100%; height: auto; }
+.study-diagram [data-part=svg] .study-prose { width: 100%; }
+.study-diagram .study-prose { font-size: inherit; line-height: inherit; color: inherit; }
+.study-diagram :is([data-part=option],[data-part=select],[data-part=button]) {
+  flex: 1; padding: 6px; text-align: center; border: 1px solid var(--border-strong);
+}
+.study-diagram [data-part=select] { min-width: 0; color: inherit; background: var(--bg-elevated); }
+.study-diagram [data-part=slider] { display: flex; flex-direction: column; gap: 5px; }
+.study-diagram [data-part=slider] input { width: 100%; accent-color: var(--text-primary); }
+.study-diagram [data-part=options] > span { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--border-strong); }
+.study-diagram [data-part=options] > [aria-current=true] { background: var(--bg-active); font-weight: 600; }
+.study-diagram [data-part=button][aria-disabled=true] { opacity: .75; cursor: default; }
+.study-diagram [data-part=icon] { flex: 0 0 auto; }
+.study-diagram [data-part=title], .study-diagram [data-part=caption],
+.study-diagram [data-part=text], .study-diagram [data-part=label],
+.study-diagram [data-part=math], .study-diagram [data-part=code],
+.study-diagram [data-part=list], .study-diagram [data-part=table] { display: block; }
+
+.study-static-figure {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  isolation: isolate;
+}
+.study-static-bounds { overflow: clip; }
+.study-static-content {
+  display: flow-root;
+  transform-origin: top left;
+  contain: layout style;
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.study-static-content :where(img) { max-width: none; }
+.study-static-content :where([aria-disabled=true]) { cursor: default; }
+.study-static-content :where([role=slider]) { pointer-events: none; }
+.study-static-content :where(summary) { cursor: pointer; }
+.study-static-content .katex-display { margin: 0; }
