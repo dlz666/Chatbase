@@ -1,0 +1,79 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Chatbase · 网页分组读取测试</title>
+<nav aria-label="Chat history">
+  <section data-app-action-sidebar-section-heading="Pinned">
+    <h2>Pinned</h2>
+    <div data-sidebar-archive-list="chatgpt:pinned"><a href="/c/a">共同对话</a></div>
+  </section>
+  <section data-app-action-sidebar-section-heading="Projects">
+    <button data-app-action-sidebar-section-toggle aria-expanded="false">Projects</button>
+    <div hidden>
+      <div data-sidebar-project-container-id="project:g-p-stats">
+        <div data-chatgpt-project-conversation-drop-target>
+          <div data-app-action-sidebar-project-id="g-p-stats" data-app-action-sidebar-project-label="概率统计">
+            <button data-sidebar-row-label aria-expanded="false">概率统计</button>
+            <button aria-expanded="false" aria-haspopup="menu">项目菜单</button>
+          </div>
+          <div role="list" aria-label="Chats in 概率统计"></div>
+        </div>
+      </div>
+      <div data-sidebar-project-container-id="project:g-p-network">
+        <div data-app-action-sidebar-project-id="g-p-network" data-app-action-sidebar-project-label="网络">
+          <button aria-expanded="false" aria-label="Expand 网络"></button>
+          <button data-sidebar-row-label>网络</button>
+          <button aria-expanded="false" aria-haspopup="menu">项目菜单</button>
+        </div>
+        <div id="empty"></div>
+      </div>
+    </div>
+  </section>
+  <section><h2>最近对话</h2><a href="/c/d">网页对话</a></section>
+  <a href="https://example.org/c/outside">外部链接</a>
+</nav>
+<main><aside><a href="/c/body">消息里的链接</a><button>Show more</button></aside></main>
+<pre role="status">正在测试…</pre>
+<script type="module">
+  import { readSidebar, sidebarCatalog } from '../../extension/src/adapters/sidebar';
+
+  const status = document.querySelector('pre');
+  const list = document.querySelector('[role="list"]');
+  const clicked = [];
+  document.addEventListener('click', (event) => {
+    const button = event.target;
+    if (button.id === 'more') {
+      button.remove();
+      setTimeout(() => list.insertAdjacentHTML('beforeend', '<a href="/g/g-p-stats/c/b">第二页</a>'), 150);
+      return;
+    }
+    if (!button.matches('[aria-expanded]:not([aria-haspopup])')) {
+      clicked.push(button.outerHTML);
+      return;
+    }
+    const opening = button.getAttribute('aria-expanded') === 'false';
+    button.setAttribute('aria-expanded', String(opening));
+    if (button.hasAttribute('data-app-action-sidebar-section-toggle')) button.nextElementSibling.hidden = !opening;
+    else if (button.hasAttribute('data-sidebar-row-label')) {
+      list.innerHTML = opening ? '<a href="/g/g-p-stats/c/a">共同对话</a><button id="more">Show more</button>' : '';
+    } else {
+      button.setAttribute('aria-label', opening ? 'Collapse 网络' : 'Expand 网络');
+      document.querySelector('#empty').textContent = opening ? 'No chats' : '';
+    }
+  });
+  function check(ok, message) { if (!ok) throw Error(message); }
+  try {
+    const before = sidebarCatalog();
+    check(!before.projects.some((p) => p.empty), '折叠未加载的项目不能判为空');
+    const { projects, items, incomplete } = await readSidebar();
+    check(!incomplete && projects.length === 2 && projects[1].empty, '识别项目和空项目');
+    check(items.length === 3, '忽略正文和外部链接，对话去重');
+    check(items.some((i) => i.remoteId === 'a' && i.pinned && i.projectId === 'g-p-stats'), '合并置顶与项目');
+    check(items.some((i) => i.remoteId === 'b' && i.projectId === 'g-p-stats'), '读取更多项目对话');
+    check(!document.querySelector('[aria-expanded="true"]'), '读取后恢复折叠');
+    check(!clicked.length, '不触发项目菜单、跳转或正文控件');
+    status.textContent = 'PASS';
+  } catch (error) {
+    status.textContent = 'FAIL ' + error.message;
+    throw error;
+  }
+</script>

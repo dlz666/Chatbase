@@ -5,10 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "pnpm --parallel --filter @chatbase/web --filter @chatbase/server dev",
-    "build": "pnpm -r build",
+    "desktop": "pnpm --filter @chatbase/desktop start",
+    "desktop:dev": "pnpm --filter @chatbase/desktop dev",
+    "desktop:pack": "pnpm --filter @chatbase/desktop pack:win",
+    "build": "pnpm --filter @chatbase/web --filter @chatbase/server --filter @chatbase/extension --filter chatbase-mcp build && pnpm --filter @chatbase/desktop build -- --skip-web --skip-mcp",
     "test": "pnpm --filter chatbase-mcp build && node --test apps/extension/test/*.test.ts apps/server/test/*.test.ts packages/mcp-server/test/*.test.ts"
   },
   "dependencies": { "zod": "^4.1.12" },
   "devDependencies": { "typescript": "^5.9.3", "@types/node": "^24", "esbuild": "^0.25.12" },
-  "pnpm": { "onlyBuiltDependencies": ["esbuild", "better-sqlite3"] }
+  "pnpm": { "onlyBuiltDependencies": ["esbuild", "better-sqlite3", "electron", "node-pty"] }
 }

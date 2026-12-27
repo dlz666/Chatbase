@@ -106,6 +106,13 @@ export function addSide(threadId: string, turn: Omit<SideChatTurn, 'id'> & { id?
     VALUES (${turn.id ?? crypto.randomUUID()},${threadId},${turn.role},${turn.provider ?? null},${turn.model ?? null},${turn.content},${JSON.stringify(turn.quote) ?? null},${at})`);
 }
 
+export function createCourse(title: string, subtitle = '') {
+  const id = crypto.randomUUID();
+  db.run(sql`INSERT INTO courses (id,title,subtitle,sort_order,created_at)
+    VALUES (${id},${title},${subtitle},(SELECT coalesce(max(sort_order),-1)+1 FROM courses),${Date.now()})`);
+  return id;
+}
+
 export function threadLocation(parentId: string | null) {
   if (!parentId) return { courseId: null, chapterId: null, sectionId: null };
   const row = db.get<{ courseId: string; chapterId: string | null; sectionId: string | null }>(sql`

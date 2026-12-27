@@ -1,15 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ExternalLink, Layers, MessageSquarePlus, Moon, PanelLeft, Plus, Sun } from 'lucide-react';
+import { ChevronDown, ExternalLink, Layers, MessageSquarePlus, Moon, PanelLeft, Plus, Sun, Terminal } from 'lucide-react';
 import { PROVIDER_META } from './types/study';
-import { useKnowledgeBase } from './api';
+import { api, useKnowledgeBase } from './api';
 import { ConversationView } from './components/ConversationView';
 import { HierarchyDialog, HierarchyModalConfig } from './components/HierarchyDialog';
 import { McpModal } from './components/McpModal';
 import { useModelPicker, WebProviderId } from './components/ModelSelector';
-import { RightDrawer, SideChatContextQuote } from './components/RightDrawer';
+import { RightDrawer, RightDrawerTab, SideChatContextQuote } from './components/RightDrawer';
 import { SectionHubView } from './components/SectionHubView';
 import { Sidebar, SidebarActions } from './components/Sidebar';
-import type { AIProviderId, ChapterNode, ConversationThread, CourseNode, SectionNode } from './types/study';
+import type { AIProviderId, ConversationThread } from './types/study';
+const PiTerminal = React.lazy(() => import('./components/PiTerminal'));
 
 function usePanelWidth(storageKey: string, defaultWidth: number, min: number, max: number, side: 'left' | 'right') {
   const [width, setWidth] = useState(() => {
@@ -63,13 +64,14 @@ function usePanelWidth(storageKey: string, defaultWidth: number, min: number, ma
 }
 
 export function App() {
+  const isWinDesktop = window.chatbaseDesktop?.platform === 'win32';
   const [darkMode, setDarkMode] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const leftPanel = usePanelWidth('chatbase-sidebar-width', 280, 216, 480, 'left');
-  const rightPanel = usePanelWidth('chatbase-right-drawer-width', 420, 320, 820, 'right');
+  const rightPanel = usePanelWidth('chatbase-right-drawer-width', 440, 320, 880, 'right');
   const modelPicker = useModelPicker();
 
-  const { loaded, courses, threads, materials = [], run, streams, online, bridgeVersion, error, setError } = useKnowledgeBase();
+  const { loaded, courses, threads, materials = [], run, streams, mcpStatus, plans, online, bridgeVersion, error, setError } = useKnowledgeBase();
   const [activeCourseId, setActiveCourseId] = useState<string | null>(null);
   const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(
@@ -78,14 +80,23 @@ export function App() {
   const [viewMode, setViewMode] = useState<'thread' | 'section'>('thread');
   const [siblingDropdownOpen, setSiblingDropdownOpen] = useState(false);
   const [sideChatOpen, setSideChatOpen] = useState(false);
+  const [terminalState, setTerminalState] = useState<'closed' | 'open' | 'hidden'>('closed');
+  const [terminalQuote, setTerminalQuote] = useState<{ text: string } | null>(null);
+  const piOpen = terminalState === 'open';
+  const toggleTerminal = () => setTerminalState((v) => v === 'open' ? 'hidden' : 'open');
+  const [sideDraft, setSideDraft] = useState<{ threadId: string; text: string } | null>(null);
   const [sideChatQuote, setSideChatQuote] = useState<SideChatContextQuote | null>(null);
   const [pinnedWidgetId, setPinnedWidgetId] = useState<string | null>(null);
-  const [rightTab, setRightTab] = useState<'sidechat' | 'visual'>('sidechat');
+  const [rightTab, setRightTab] = useState<RightDrawerTab>('sidechat');
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
   const [hierarchyModal, setHierarchyModal] = useState<HierarchyModalConfig | null>(null);
   const [failedDraft, setFailedDraft] = useState<{ id: string; text: string } | null>(null);
 
   const activeThread = useMemo(() => threads.find((t) => t.id === activeThreadId) ?? null, [threads, activeThreadId]);
+
+  useEffect(() => {
+    window.chatbaseDesktop?.setTheme(darkMode ? 'dark' : 'light');
+  }, [darkMode]);
 
   const restored = useRef(false);
   useEffect(() => {
@@ -118,12 +129,56 @@ export function App() {
   const siblingThreads = useMemo(() => {
     const secId = activeLocation?.section.id;
     return secId ? threads.filter((t) => t.sectionId === secId) : [];
-  }, [threads, activeLocation, activeThread, viewMode]);
+  }, [threads, activeLocation]);
 
   const pinnedWidgetData = useMemo(
     () => (pinnedWidgetId && activeThread ? activeThread.messages.find((m) => m.visualWidget?.id === pinnedWidgetId)?.visualWidget ?? null : null),
     [pinnedWidgetId, activeThread]
   );
+
+  const rightDrawerOpen = sideChatOpen || !!pinnedWidgetData;
+
+  const [viewport, setViewport] = useState(window.innerWidth);
+  const [showOverlay, setShowOverlay] = useState(false);
+  useEffect(() => {
+    const resize = () => setViewport(window.innerWidth);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+  const drawerWidth = Math.min(rightPanel.width, Math.max(320, viewport - 480));
+  const compact = rightDrawerOpen && viewport - leftPanel.width - drawerWidth < 480;
+  const sidebarVisible = compact ? showOverlay : sidebarOpen;
+  useEffect(() => setShowOverlay(false), [compact, activeThreadId, viewMode]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
+      if (e.target instanceof HTMLElement && e.target.closest('.xterm') && key !== 'j') return;
+      if (key === 'b' && !e.shiftKey) {
+        e.preventDefault();
+        if (compact) setShowOverlay((v) => !v);
+        else setSidebarOpen((v) => !v);
+      } else if (key === 'j' && !e.shiftKey && window.chatbaseDesktop?.terminal) {
+        e.preventDefault();
+        toggleTerminal();
+      } else if (key === 'k' && !e.shiftKey) {
+        e.preventDefault();
+        if (compact) setShowOverlay(true);
+        else setSidebarOpen(true);
+        window.dispatchEvent(new CustomEvent('chatbase:focus-search'));
+      } else if (key === 's' && e.shiftKey) {
+        e.preventDefault();
+        setSideChatOpen((v) => {
+          const next = !v;
+          if (next) setRightTab('sidechat');
+          return next;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [compact]);
 
   const selectSection = useCallback((courseId: string, sectionId: string) => {
     setActiveCourseId(courseId);
@@ -213,14 +268,20 @@ export function App() {
       openOriginal: (id, { provider, url }) => {
         if (provider === 'chatgpt-web' && bridgeVersion !== null) {
           void run<{ opened: true }>('open_chatgpt', { threadId: id });
+        } else if (window.chatbaseDesktop?.openExternal) {
+          window.chatbaseDesktop.openExternal(url);
         } else {
           window.open(url, '_blank', 'noopener,noreferrer');
         }
       },
+      openPiPanel: () => setTerminalState('open'),
       openMcpModal: () => setMcpModalOpen(true),
-      collapse: () => setSidebarOpen(false),
+      collapse: () => {
+        if (compact) setShowOverlay(false);
+        else setSidebarOpen(false);
+      },
     }),
-    [selectSection, selectThread, run, courses, activeThreadId, threads, bridgeVersion]
+    [selectSection, selectThread, run, courses, activeThreadId, threads, bridgeVersion, compact]
   );
 
   type Question = { content: string; provider: AIProviderId; model?: string; thinkingLevel?: string; materialIds?: string[]; quote?: SideChatContextQuote | null };
@@ -252,21 +313,33 @@ export function App() {
     }
   };
 
+  const terminalContext = activeThread && viewMode === 'thread'
+    ? JSON.stringify({ threadId: activeThread.id, title: activeThread.title }) : undefined;
+  const piMcpReady = !!(mcpStatus?.registered && mcpStatus.upToDate && mcpStatus.enabled);
+
   if (!loaded) {
-    return <div className="p-4 text-sm">{error || (online ? '正在载入知识库…' : '正在连接本地服务 127.0.0.1:4318…')}</div>;
+    return (
+      <div className="h-screen w-screen flex items-center justify-center bg-[var(--bg-canvas)] text-sm text-[var(--text-secondary)] app-drag">
+        {error || (online ? '正在载入知识库…' : '正在连接本地服务 127.0.0.1:4318…')}
+      </div>
+    );
   }
 
   return (
     <div className="h-screen w-screen flex bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
       {(!online || error) && (
-        <button role="alert" onClick={() => setError('')} className="fixed top-12 left-1/2 -translate-x-1/2 z-[80] bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-xl rounded-xl p-3 text-sm">
+        <button role="alert" onClick={() => setError('')} className="fixed top-14 left-1/2 -translate-x-1/2 z-[80] bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-xl rounded-xl p-3 text-sm app-no-drag">
           {online ? error : '本地服务已断开，正在重连…'}
         </button>
       )}
 
-      {sidebarOpen && (
+      {sidebarVisible && (
+        <div className={compact ? 'fixed left-0 inset-y-0 z-40 shadow-2xl' : 'contents'}>
+        {compact && <button aria-label="收起侧边栏" className="fixed inset-0 bg-black/35" onClick={() => setShowOverlay(false)} />}
         <Sidebar
           bridgeVersion={bridgeVersion}
+          piMcpReady={piMcpReady}
+          pendingPlans={plans?.filter((plan) => !plan.applied).length}
           width={leftPanel.width}
           onStartResize={leftPanel.startResize}
           onResetWidth={leftPanel.resetWidth}
@@ -278,13 +351,16 @@ export function App() {
           viewMode={viewMode}
           actions={sidebarActions}
         />
+        </div>
       )}
 
       <main className="flex-1 min-w-0 h-full flex flex-col bg-[var(--bg-canvas)]">
-        <header className="h-12 px-4 flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] shrink-0 select-none">
+        <header
+          className={`h-12 pl-4 ${isWinDesktop && !rightDrawerOpen ? 'pr-[146px]' : 'pr-4'} flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] shrink-0 select-none app-drag`}
+        >
           <div className="flex items-center gap-2 flex-1 min-w-0">
-            {!sidebarOpen && (
-              <button type="button" onClick={() => setSidebarOpen(true)} className="p-2 -ml-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer" title="展开侧边栏">
+            {!sidebarVisible && (
+              <button type="button" onClick={() => compact ? setShowOverlay(true) : setSidebarOpen(true)} className="app-no-drag p-2 -ml-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer" title="展开侧边栏 (Ctrl+B)">
                 <PanelLeft className="w-4 h-4" />
               </button>
             )}
@@ -294,7 +370,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => selectSection(activeLocation.course.id, activeLocation.section.id)}
-                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors truncate max-w-[45%] min-w-0 cursor-pointer"
+                  className="app-no-drag text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors truncate max-w-[45%] min-w-0 cursor-pointer"
                   title="查看本小节下的全部对话"
                 >
                   {activeLocation.section.code} {activeLocation.section.title}
@@ -304,7 +380,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => setSiblingDropdownOpen((v) => !v)}
-                    className="px-2 py-1 rounded-lg hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)] max-w-full min-w-0 overflow-hidden cursor-pointer"
+                    className="app-no-drag px-2 py-1 rounded-lg hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)] max-w-full min-w-0 overflow-hidden cursor-pointer"
                   >
                     <span className="truncate min-w-0">{activeThread.title}</span>
                     {siblingThreads.length > 1 && (
@@ -316,7 +392,7 @@ export function App() {
                   </button>
 
                   {siblingDropdownOpen && (
-                    <div className="absolute left-0 top-full mt-1.5 w-[340px] z-40 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5">
+                    <div className="app-no-drag absolute left-0 top-full mt-1.5 w-[340px] z-40 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5">
                       <div className="px-2.5 py-1 text-[12px] text-[var(--text-muted)]">
                         {activeLocation.section.code} {activeLocation.section.title} · 本节对话
                       </div>
@@ -350,7 +426,7 @@ export function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 app-no-drag">
             {viewMode === 'thread' && activeThread?.originals?.map(({ provider, url }) => (
               <a key={provider} href={url} target="_blank" rel="noopener noreferrer"
                 onClick={(event) => {
@@ -375,11 +451,19 @@ export function App() {
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors cursor-pointer ${
                   sideChatOpen && rightTab === 'sidechat' ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
-                title="开启旁路对话 (Side chat)"
+                title="开启旁路对话 (Ctrl+Shift+S)"
               >
                 <MessageSquarePlus className="w-4 h-4" />
                 <span>Side chat</span>
                 {(activeThread.sideChatMessages?.length ?? 0) > 0 && <span className="w-1.5 h-1.5 rounded-full bg-teal-400" />}
+              </button>
+            )}
+
+            {window.chatbaseDesktop?.terminal && (
+              <button type="button" onClick={toggleTerminal} aria-pressed={piOpen}
+                className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] aria-pressed:bg-[var(--bg-active)] cursor-pointer"
+                title="切换 Pi 终端 (Ctrl+J)">
+                <Terminal size={15} />Pi
               </button>
             )}
 
@@ -412,7 +496,7 @@ export function App() {
           </div>
         </header>
 
-        <div className="flex-1 min-h-0">
+        <div className="flex-1 min-h-0 overflow-hidden">
           {viewMode === 'section' && activeLocation ? (
             <SectionHubView
               course={activeLocation.course}
@@ -452,21 +536,37 @@ export function App() {
               onSetMessagesContext={(messageIds, includedInContext) => run('set_message_context_flag', { threadId, messageIds, includedInContext })}
               onOpenSideChatWithQuote={openSideWithQuote}
               onSendMessage={sendMain}
+              onTerminalQuote={window.chatbaseDesktop?.terminal ? (messageId, selection) => {
+                setTerminalQuote({ text: JSON.stringify({ threadId, messageId, selection }) });
+                setTerminalState('open');
+              } : undefined}
+              onSideDraft={(messageId, selection, text) => {
+                setSideDraft({ threadId: activeThread.id, text });
+                openSideWithQuote(messageId, selection);
+              }}
               onAdoptArenaReply={(params) => run('adopt', { threadId, ...params })}
             />
           ) : (
             <button className="p-5" onClick={() => sidebarActions.newQuickChat()}>新聊天</button>
           )}
         </div>
+        {terminalState !== 'closed' && (
+          <React.Suspense fallback={null}>
+            <PiTerminal open={piOpen} dark={darkMode} context={terminalContext} pending={terminalQuote}
+              onHide={toggleTerminal} onMcp={() => setMcpModalOpen(true)} />
+          </React.Suspense>
+        )}
       </main>
 
       <RightDrawer
-        key={activeThreadId}
-        width={rightPanel.width}
+        width={drawerWidth}
+        isWinDesktop={isWinDesktop}
         onStartResize={rightPanel.startResize}
         onResetWidth={rightPanel.resetWidth}
         stream={streams[threadId + '/side']}
         openSideChat={sideChatOpen}
+        threadId={threadId}
+        draft={sideDraft}
         sideChatTurns={activeThread?.sideChatMessages ?? []}
         sideChatQuote={sideChatQuote}
         pinnedWidget={pinnedWidgetData}
@@ -483,7 +583,13 @@ export function App() {
       />
 
       <HierarchyDialog config={hierarchyModal} onClose={() => setHierarchyModal(null)} />
-      <McpModal open={mcpModalOpen} onClose={() => setMcpModalOpen(false)} />
+      <McpModal
+        open={mcpModalOpen}
+        onClose={() => setMcpModalOpen(false)}
+        mcpStatus={mcpStatus ?? undefined}
+        plans={plans}
+        review={(id, operation) => run('review_thread_organization', { id, operation })}
+      />
     </div>
   );
 }

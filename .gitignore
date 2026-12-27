@@ -1,4 +1,10 @@
 node_modules/
 dist/
 data/*.db*
+data/pi-sessions/
+data/workspace/
+data/pi-config.json
+apps/desktop/release/
+apps/desktop/release-pi/
+apps/desktop/resources/
 *.tsbuildinfo

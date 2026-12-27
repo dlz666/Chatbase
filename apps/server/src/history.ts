@@ -1,13 +1,13 @@
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { bridgeStatus, listHistory, readHistory } from './bridge.ts';
-import { db, addMessage, createThread, saveFigures } from './db.ts';
+import { db, addMessage, createCourse, createThread, saveFigures } from './db.ts';
 import { isBusy, reseed } from './syncEngine.ts';
 
-type Link = { id: string; binding: string | null; importedId: string | null; keys: string | null; autoSync: number | null };
+type Link = { id: string; courseId: string | null; binding: string | null; importedId: string | null; keys: string | null; autoSync: number | null };
 function link(remoteId: string) {
   const rows = db.all<Link>(sql`
-    SELECT t.id, t.chatgpt_conv_id binding, h.remote_id importedId, h.turn_keys keys, h.auto_sync autoSync
+    SELECT t.id, t.course_id courseId, t.chatgpt_conv_id binding, h.remote_id importedId, h.turn_keys keys, h.auto_sync autoSync
     FROM threads t LEFT JOIN chatgpt_history h ON h.thread_id=t.id
     WHERE h.remote_id=${remoteId} OR t.chatgpt_conv_id=${remoteId}`);
   if (rows.length > 1) throw Error('多个本地对话关联了此网页，请检查后再同步');
@@ -17,8 +17,9 @@ function link(remoteId: string) {
   return row;
 }
 
-export async function historyList() {
-  const items = await listHistory();
+export async function historyList(grouped = false) {
+  const catalog = await listHistory({ grouped });
+  const { items } = catalog;
   const visible = new Set(items.map((i) => i.remoteId));
   type Entry = { remoteId: string; title: string; id: string; autoSync: number | null };
   const bindings = new Map<string, Entry | null>();
@@ -29,24 +30,53 @@ export async function historyList() {
     const { remoteId, title } = row;
     bindings.set(remoteId, bindings.has(remoteId) ? null : row);
     if (row.autoSync !== null && !visible.has(remoteId)) {
-      items.push({ remoteId, title, open: false });
+      items.push({ remoteId, title, open: false, localOnly: true });
       visible.add(remoteId);
     }
   }
-  return items.map((item) => {
+  const linked = items.map((item) => {
     const existing = bindings.get(item.remoteId);
     return { ...item, threadId: existing?.id, autoSync: existing?.autoSync == null ? undefined : !!existing.autoSync };
   });
+  if (!grouped) return linked;
+  const projects = new Set(catalog.projects.map((p) => p.id));
+  const mappings = db.all<{ projectId: string; courseId: string | null }>(
+    sql`SELECT project_id projectId, course_id courseId FROM chatgpt_project_courses`);
+  const projectCourses = Object.fromEntries(mappings.filter((m) => projects.has(m.projectId)).map((m) => [m.projectId, m.courseId]));
+  return { ...catalog, items: linked, projectCourses };
 }
 
 const importing = new Set<string>();
+const projectTarget = z.object({
+  id: z.string().regex(/^[\w-]{1,200}$/),
+  title: z.string().trim().min(1).max(512),
+  // Omitted means create by name, null means explicitly unfiled.
+  courseId: z.string().trim().min(1).nullable().optional(),
+});
 const request = z.object({
   remoteId: z.string().regex(/^[\w-]{1,160}$/),
+  project: projectTarget.optional(),
+  fileUnfiled: z.boolean().optional(),
 });
 const normalized = (s: string) => s.replace(/\s+/g, ' ').trim();
 
+// Run inside the import transaction, after the page was read successfully.
+function resolveCourse(project: z.infer<typeof projectTarget>) {
+  let courseId = project.courseId;
+  if (courseId === undefined) {
+    const matches = db.all<{ id: string }>(sql`SELECT id FROM courses WHERE title=${project.title} LIMIT 2`);
+    if (matches.length > 1) throw Error('有多门同名课程，请选择要导入的课程');
+    courseId = matches[0]?.id ?? createCourse(project.title);
+  } else if (courseId !== null && !db.get(sql`SELECT 1 FROM courses WHERE id=${courseId}`)) {
+    throw Error('所选课程已不存在，请重新选择');
+  }
+  db.run(sql`INSERT INTO chatgpt_project_courses(project_id,course_id) VALUES (${project.id},${courseId})
+    ON CONFLICT(project_id) DO UPDATE SET course_id=excluded.course_id`);
+  return courseId;
+}
+
 export async function importHistory(data: unknown, background = false) {
-  const { remoteId } = request.parse(data);
+  const { remoteId, project, fileUnfiled } = request.parse(data);
   if (importing.has(remoteId)) throw Error('对话正在同步，请稍后再试');
   const before = link(remoteId);
   if (background && !before?.autoSync) return;
@@ -68,7 +98,12 @@ export async function importHistory(data: unknown, background = false) {
       }
       const { turns } = snapshot;
       const title = snapshot.title.trim() || turns[0]?.question.slice(0, 40) || 'ChatGPT';
-      const id = current?.id ?? createThread(null, title);
+      const canFile = fileUnfiled && before?.courseId === null && current?.courseId === null;
+      const courseId = !background && project && (!current || canFile)
+        ? resolveCourse(project) : current?.courseId ?? null;
+      const id = current?.id ?? createThread(courseId, title);
+      const filed = !!current && current.courseId === null && courseId !== null;
+      if (filed) db.run(sql`UPDATE threads SET course_id=${courseId} WHERE id=${id}`);
       // A local continuation may already have been saved by the send pipeline.
       // Compare only unsynced main turns, always against the original text.
       const tail = db.all<{ role: string; body: string; provider: string | null }>(sql`
@@ -102,7 +137,7 @@ export async function importHistory(data: unknown, background = false) {
           VALUES (${remoteId},${id},${JSON.stringify(snapshot.keys)})
           ON CONFLICT(remote_id) DO UPDATE SET turn_keys=excluded.turn_keys`);
       }
-      return { id, added: added.length, created: !current, autoSync: current?.autoSync !== 0 };
+      return { id, courseId, filed, added: added.length, created: !current, autoSync: current?.autoSync !== 0 };
     });
   } finally {
     importing.delete(remoteId);
@@ -118,7 +153,7 @@ export async function syncOpenHistory(changed: (id: string) => void) {
   if (!watch.length) return;
   checking = true;
   try {
-    const tabs = await listHistory(watch);
+    const { items: tabs } = await listHistory({ watch });
     for (const tab of tabs) {
       if (!tab.open || !watch.includes(tab.remoteId)) continue;
       const result = await importHistory({ remoteId: tab.remoteId }, true).catch(() => undefined);

@@ -12,20 +12,25 @@ export interface SideChatContextQuote {
   text: string;
 }
 
+export type RightDrawerTab = 'sidechat' | 'visual';
+
 const SIDE_PROVIDERS: WebProviderId[] = ['chatgpt-web', 'gemini-web'];
 
 interface RightDrawerProps {
   width: number;
+  isWinDesktop?: boolean;
   onStartResize: (e: React.MouseEvent) => void;
   onResetWidth: () => void;
   stream?: import('../api').Stream;
   openSideChat: boolean;
+  threadId: string | null;
+  draft: { threadId: string; text: string } | null;
   sideChatTurns: SideChatTurn[];
   sideChatQuote: SideChatContextQuote | null;
   pinnedWidget: VisualWidgetData | null;
-  activeTab: 'sidechat' | 'visual';
+  activeTab: RightDrawerTab;
   modelPicker: ModelPickerBundle;
-  onChangeTab: (tab: 'sidechat' | 'visual') => void;
+  onChangeTab: (tab: RightDrawerTab) => void;
   onSendSideChat: (params: { content: string; provider: AIProviderId; model?: string; thinkingLevel?: string; quote?: SideChatContextQuote | null }) => Promise<unknown>;
   onClearSideChat: () => void;
   onClearQuote: () => void;
@@ -37,9 +42,12 @@ interface RightDrawerProps {
 
 export function RightDrawer({
   width,
+  isWinDesktop = false,
   onStartResize,
   onResetWidth,
   openSideChat,
+  threadId,
+  draft,
   stream,
   sideChatTurns,
   sideChatQuote,
@@ -61,11 +69,22 @@ export function RightDrawer({
   const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    setInput('');
+    setSavedToast(null);
+  }, [threadId]);
+
+  useEffect(() => {
+    if (draft && draft.threadId === threadId) {
+      setInput((prev) => [prev, draft.text].filter(Boolean).join('\n\n'));
+    }
+  }, [draft]);
+
+  useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [sideChatTurns.length, stream]);
 
   if (!openSideChat && !pinnedWidget) return null;
-  const currentTab = activeTab === 'visual' && pinnedWidget ? 'visual' : openSideChat ? 'sidechat' : 'visual';
+  const currentTab = pinnedWidget && (activeTab === 'visual' || !openSideChat) ? 'visual' : 'sidechat';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,7 +105,7 @@ export function RightDrawer({
   };
 
   const tabCls = (active: boolean) =>
-    `inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[13px] transition-colors cursor-pointer ${
+    `app-no-drag inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[13px] transition-colors cursor-pointer ${
       active ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium' : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
     }`;
 
@@ -94,8 +113,10 @@ export function RightDrawer({
     <aside style={{ width: `${width}px` }} className="relative shrink-0 h-full bg-[var(--bg-panel)] border-l border-[var(--border-subtle)] flex flex-col">
       <ResizeHandle edge="left" onMouseDown={onStartResize} onDoubleClick={onResetWidth} />
 
-      <div className="h-12 px-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0 select-none">
-        <div className="flex items-center gap-1">
+      <div
+        className={`h-12 pl-3.5 ${isWinDesktop ? 'pr-[142px]' : 'pr-3.5'} border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 shrink-0 select-none app-drag`}
+      >
+        <div className="flex items-center gap-1 min-w-0">
           {openSideChat && (
             <button type="button" onClick={() => onChangeTab('sidechat')} className={tabCls(currentTab === 'sidechat')}>
               <MessageSquare className="w-3.5 h-3.5" />Side chat
@@ -108,7 +129,7 @@ export function RightDrawer({
           )}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 shrink-0 app-no-drag">
           {currentTab === 'sidechat' && sideChatTurns.length > 0 && (
             <>
               <button
@@ -117,7 +138,7 @@ export function RightDrawer({
                 className="px-2 py-1 rounded-md text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 transition-colors cursor-pointer"
                 title="将当前 Side chat 升级保存为本小节下的一条独立对话"
               >
-                <ArrowUpRight className="w-3.5 h-3.5" />转为本节对话
+                <ArrowUpRight className="w-3.5 h-3.5" />转为对话
               </button>
               <button
                 type="button"

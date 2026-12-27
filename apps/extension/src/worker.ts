@@ -1,4 +1,4 @@
-import { conversationPrefix, type Dispatch, type Provider, type HistoryItem } from '../../../shared/bridge';
+import { conversationPrefix, type Dispatch, type Provider, type HistoryItem, type HistoryCatalog } from '../../../shared/bridge';
 
 const homes: Record<Provider, string> = {
   'chatgpt-web': 'https://chatgpt.com/',
@@ -338,36 +338,72 @@ async function listModels(job: ModelsJob) {
   }
 }
 
-async function historyList(job: { id: string; type: 'HISTORY_LIST'; watch?: string[] }) {
+async function historyList(job: { id: string; type: 'HISTORY_LIST'; watch?: string[]; grouped?: boolean }) {
   const tabs = sortByActive(await chrome.tabs.query({ url: 'https://chatgpt.com/*' }), true);
   const items = new Map<string, HistoryItem>();
+  const projects = new Map<string, HistoryCatalog['projects'][number]>();
   const watch = job.watch && new Set(job.watch);
-  for (const tab of tabs) {
-    const remoteId = chatId(tab.url);
-    if (!remoteId || items.has(remoteId) || (watch && (!watch.has(remoteId) || tab.discarded))) continue;
-    items.set(remoteId, { remoteId, title: watch ? '' : (tab.title || 'ChatGPT').slice(0, 512), open: true });
-  }
+  let incomplete = false;
   if (!watch) {
-    for (const tab of tabs) {
-      if (!tab.id || tab.discarded || tab.status !== 'complete' || isTabBusy(tab.id)) continue;
-      const status = await probeTab(tab.id, 'chatgpt-web', '', true);
-      if (!status) continue;
-      const links: HistoryItem[] = await chrome.tabs.sendMessage(tab.id, job, { frameId: 0 }).catch(() => []);
-      if (!links?.length) continue;
-      for (const entry of links) {
-        items.set(entry.remoteId, { ...entry, open: items.get(entry.remoteId)?.open ?? false });
+    // Snapshot all eligible sidebars, but expand folders on at most one page.
+    const candidates = tabs.filter((tab): tab is ChatTab => !!tab.id && !tab.discarded && tab.status === 'complete' &&
+      !isTabBusy(tab.id) && !tab.pendingUrl && !!tab.url?.startsWith(homes['chatgpt-web']) &&
+      !new URL(tab.url).pathname.startsWith('/settings'));
+    const read = async (tab: ChatTab, expand: boolean) => {
+      const result: HistoryCatalog | HistoryItem[] | undefined =
+        await chrome.tabs.sendMessage(tab.id, { ...job, expand }, { frameId: 0 }).catch(() => undefined);
+      if (Array.isArray(result)) return { items: result, projects: [] } as HistoryCatalog;
+      if (Array.isArray(result?.items) && Array.isArray(result.projects)) return result;
+    };
+    const sources = await Promise.all(candidates.map(async (tab) => {
+      const status = await probeTab(tab.id, 'chatgpt-web', '', true).catch(() => null);
+      if (!status || ['LOGIN_REQUIRED', 'CAPTCHA_REQUIRED'].includes(status.state)) return;
+      const catalog = await read(tab, false);
+      if (catalog) return { tab, catalog, idle: status.state === 'IDLE' };
+    }));
+    const preferred = sources.find((s) => s?.idle && s.catalog.projects.length) ??
+      sources.find((s) => s?.idle && s.catalog.items.length) ?? sources.find((s) => s?.idle);
+    if (job.grouped && preferred && !isTabBusy(preferred.tab.id)) {
+      const expanded = await read(preferred.tab, true);
+      if (expanded) preferred.catalog = expanded;
+      incomplete = !expanded || !!expanded.incomplete;
+    } else if (job.grouped && candidates.length) incomplete = true;
+    for (const source of sources) {
+      if (!source) continue;
+      for (const project of source.catalog.projects) {
+        if (!projects.has(project.id) || project.empty) projects.set(project.id, project);
       }
-      break;
+      for (const item of source.catalog.items) {
+        const entry = items.get(item.remoteId) ?? { ...item, open: false };
+        if (item.pinned) entry.pinned = true;
+        entry.projectId ??= item.projectId;
+        items.set(item.remoteId, entry);
+      }
     }
   }
-  send({ id: job.id, type: job.type, result: [...items.values()] });
+  for (const tab of tabs) {
+    if (!tab.url?.startsWith(homes['chatgpt-web'])) continue;
+    const remoteId = chatId(tab.url);
+    if (!remoteId || (watch && (!watch.has(remoteId) || tab.discarded))) continue;
+    const entry = items.get(remoteId) ?? { remoteId, title: watch ? '' : (tab.title || 'ChatGPT').slice(0, 512), open: true };
+    entry.open = true;
+    const path = new URL(tab.url).pathname;
+    const projectId = path.match(/^\/g\/(g-p-[\w-]+)\/c\//)?.[1];
+    if (projectId) entry.projectId ??= projectId.match(/^g-p-[a-f0-9]{32}(?=-|$)/i)?.[0] ?? projectId;
+    items.set(remoteId, entry);
+  }
+  const result: HistoryCatalog = {
+    items: [...items.values()], projects: [...projects.values()], incomplete,
+  };
+  send({ id: job.id, type: job.type, result: job.grouped && !watch ? result : result.items });
 }
 
 async function readConversation(job: ReadJob) {
   const { tabId, created, alternatives = [] } = await acquireChatGPTTab(job);
   const candidates = [tabId, ...alternatives];
-  const start = Date.now();
-  let pending = '未找到已加载的对话，请在浏览器中打开后重试';
+  const history = job.type === 'HISTORY_READ';
+  const deadline = Date.now() + (history ? 60000 : 25000);
+  let pending = '原网页尚未加载完成';
   try {
     do {
       for (const id of candidates) {
@@ -376,16 +412,20 @@ async function readConversation(job: ReadJob) {
         if (!id || (current.tabId !== id && isTabBusy(id))) continue;
         current.tabId = id;
         const page = await chrome.tabs.get(id).catch(() => null);
-        if (page?.status !== 'complete' || chatId(page.url) !== job.remoteId) continue;
+        if (page?.pendingUrl || page?.status !== 'complete' || chatId(page.url) !== job.remoteId) continue;
         const status = await probeTab(id, 'chatgpt-web', '', true);
         if (!status) continue;
         if (['CAPTCHA_REQUIRED', 'LOGIN_REQUIRED'].includes(status.state)) throw Error(status.state);
         if (status.remoteId !== job.remoteId || status.temporary) throw Error('无法读取所选会话，请打开原对话后重试');
-        if (status.state === 'STREAMING') throw Error('网页正在生成回复');
+        if (status.state === 'STREAMING') {
+          if (!history) throw Error('网页正在生成回复');
+          pending = '网页仍在生成回复';
+          continue;
+        }
         if (!status.hasAnswers || status.state !== 'IDLE') continue;
         const result = await chrome.tabs.sendMessage(id, job, { frameId: 0 });
-        if (job.type === 'CAPTURE' && result?.pending) {
-          pending = result.pending + '，已保留本地记录';
+        if (result?.pending) {
+          pending = result.pending;
           continue;
         }
         if (!result || result.error) throw Error(result?.error || '未能读取网页对话，请重新加载扩展');
@@ -395,8 +435,8 @@ async function readConversation(job: ReadJob) {
       }
       if (job.openOnly || !jobs.has(job.id)) break;
       await sleep(500);
-    } while (Date.now() - start < 25000);
-    throw Error(pending);
+    } while (Date.now() < deadline);
+    throw Error(history ? pending + '。请在 ChatGPT 中加载完整对话后重试' : pending + '，已保留本地记录');
   } finally {
     releaseJob(job.id);
     if (created) {

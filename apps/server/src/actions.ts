@@ -1,13 +1,23 @@
+import { organizationPlans, proposeOrganization, reviewOrganization } from './organization.ts';
+import { courseFolders } from './courseFolders.ts';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { tools, id, thread } from '../../../shared/tools.ts';
 import { isBusy, markEdit, reseed } from './syncEngine.ts';
-import { attachmentNames, listMaterials, saveMaterial } from './materials.ts';
-import { db, createThread, threadLocation, messages, search, state, sideTurns, addMessage } from './db.ts';
+import { attachmentNames, listMaterials, organizeMaterial, readMaterial, saveMaterial, saveTextMaterial } from './materials.ts';
+import { db, createCourse, createThread, threadLocation, messages, search, state, sideTurns, addMessage } from './db.ts';
 
 const table = { course: sql`courses`, chapter: sql`chapters`, section: sql`sections`, thread: sql`threads` };
 const node = z.object({ kind: z.enum(['course', 'chapter', 'section', 'thread']), id });
-export const reads = new Set(['state', 'figures', 'list_course_tree', 'get_thread_messages', 'search_knowledge_base']);
+export const reads = new Set([
+  'state',
+  'figures',
+  'list_course_tree',
+  'get_thread_messages',
+  'search_knowledge_base',
+  'list_materials',
+  'read_material',
+]);
 
 export function requireThread(threadId: string) {
   if (!db.get(sql`SELECT 1 FROM threads WHERE id=${threadId}`)) throw Error('对话不存在');
@@ -15,6 +25,7 @@ export function requireThread(threadId: string) {
 
 function hierarchy(data: unknown) {
   const { level, id: existing, parentId, code, title, description } = tools.create_or_update_hierarchy.inputSchema.parse(data);
+  if (!existing && level === 'course') return { id: createCourse(title, description) };
   const key = existing ?? crypto.randomUUID();
   if (existing) {
     const fields =
@@ -24,8 +35,7 @@ function hierarchy(data: unknown) {
     if (!db.run(sql`UPDATE ${table[level]} SET title=${title},${fields} WHERE id=${key}`).changes) throw Error('节点不存在');
   } else {
     const order = sql`(SELECT coalesce(max(sort_order),-1)+1 FROM ${table[level]})`;
-    if (level === 'course') db.run(sql`INSERT INTO courses VALUES (${key},${title},${description ?? ''},${order},${Date.now()})`);
-    else if (!parentId) throw Error('需要指定父节点');
+    if (!parentId) throw Error('需要指定父节点');
     else if (level === 'chapter') db.run(sql`INSERT INTO chapters VALUES (${key},${parentId},${code ?? ''},${title},${order})`);
     else db.run(sql`INSERT INTO sections VALUES (${key},${parentId},${code ?? ''},${title},${description ?? ''},0,${order})`);
   }
@@ -38,10 +48,29 @@ export function action(name: string, data: unknown): unknown {
       const row = db.get<{ figures: string }>(sql`SELECT figures FROM message_figures WHERE id=${z.object({ id }).parse(data).id}`);
       return row ? JSON.parse(row.figures) : [];
     }
-    case 'state':
-      return { ...state(), materials: listMaterials() };
+    case 'state': {
+      const plans = organizationPlans();
+      const data = state();
+      const folders = courseFolders();
+      for (const course of data.courses) course.folder = folders.get(course.id);
+      return { ...data, materials: listMaterials(), ...(plans.length ? { plans } : {}) };
+    }
+    case 'propose_thread_organization':
+      return proposeOrganization(data);
+    case 'review_thread_organization':
+      return reviewOrganization(data);
     case 'save_material':
       return saveMaterial(data);
+    case 'organize_material':
+      return organizeMaterial(data);
+    case 'save_text_material':
+      return saveTextMaterial(data);
+    case 'list_materials': {
+      const { courseId } = tools.list_materials.inputSchema.parse(data);
+      return listMaterials(courseId);
+    }
+    case 'read_material':
+      return readMaterial(data);
     case 'set_history_sync': {
       const { threadId, enabled } = z.object({ ...thread, enabled: z.boolean() }).parse(data);
       if (!db.run(sql`UPDATE chatgpt_history SET auto_sync=${+enabled} WHERE thread_id=${threadId}`).changes)
@@ -114,17 +143,18 @@ export function action(name: string, data: unknown): unknown {
       db.run(sql`UPDATE ${table[kind]} SET pinned=NOT pinned WHERE id=${id}`);
       return { id };
     }
-    case 'rename': {
+    case 'rename':
+    case 'rename_thread': {
       const { threadId, title } = z.object({ ...thread, title: id }).parse(data);
+      requireThread(threadId);
       db.run(sql`UPDATE threads SET title=${title} WHERE id=${threadId}`);
       return { id: threadId };
     }
     case 'create_thread': {
-      const input = z.union([
-        z.object({ parentId: id.nullable(), title: id }),
-        z.object({ sectionId: id.nullable(), title: id }),
-      ]).parse(data);
-      return { id: createThread('parentId' in input ? input.parentId : input.sectionId, input.title) };
+      const input = z
+        .object({ parentId: id.nullable().optional(), sectionId: id.nullable().optional(), title: id })
+        .parse(data);
+      return { id: createThread(input.parentId ?? input.sectionId ?? null, input.title) };
     }
     case 'set_message_context_flag': {
       const input = z
@@ -155,6 +185,9 @@ export function action(name: string, data: unknown): unknown {
       const turns = messages(threadId);
       const m = turns.find((t) => t.id === messageId);
       if (!m) throw Error('对话中没有此消息');
+      const { expectedContent } = z.object({ expectedContent: z.string().optional() }).parse(data);
+      if (expectedContent !== undefined && expectedContent !== (m.editedContent ?? m.rawContent))
+        throw Error('消息已更新，未覆盖新的内容，请重新选择');
       if ('editedContent' in input) {
         const edit = input.editedContent === m.rawContent ? null : input.editedContent;
         if (edit !== m.editedContent) {

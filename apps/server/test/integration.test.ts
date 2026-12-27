@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Dispatch } from '../../../shared/bridge.ts';
 
@@ -61,7 +63,11 @@ bridge.on('message', (data) => {
     return;
   }
   if (job.type === 'HISTORY_LIST' || job.type === 'HISTORY_READ') {
-    const result = job.type === 'HISTORY_LIST' ? [source] : { ...source, turns: source.turns.slice(job.offset) };
+    const result = job.type === 'HISTORY_READ' ? { ...source, turns: source.turns.slice(job.offset) }
+      : job.grouped ? {
+        items: [{ ...source, pinned: true, projectId: 'g-p-stats' }],
+        projects: [{ id: 'g-p-stats', title: '概率统计' }, { id: 'g-p-empty', title: '网络', empty: true }],
+      } : [source];
     bridge.send(JSON.stringify({ type: job.type, id, result }));
     return;
   }
@@ -497,6 +503,67 @@ test('recapture coalesces fragments, retains repeated colors in order and reject
   assert.throws(() => reconcileFigures(previous, old, 'A\nB', []), /未能匹配/);
 });
 
+test('project imports reuse courses, remember choices and only file existing chats on request', async (t) => {
+  const original = source.remoteId;
+  const project = { id: 'g-p-stats', title: '概率统计' };
+  const imported: string[] = [];
+  const created: string[] = [];
+  t.after(async () => {
+    source.remoteId = original;
+    for (const id of imported) await api('delete', { kind: 'thread', id });
+    for (const id of created) await api('delete', { kind: 'course', id });
+  });
+  const read = async (remoteId: string, courseId?: string | null, fileUnfiled = false) => {
+    source.remoteId = remoteId;
+    const result = await api('import_chatgpt', { remoteId, project: { ...project, courseId }, fileUnfiled });
+    if (result.created) imported.push(result.id);
+    return result;
+  };
+  const mappings = async () => (await api('chatgpt_history', { grouped: true })).projectCourses;
+  const location = async (id: string) => (await api('state')).threads.find((row: { id: string }) => row.id === id).parentId;
+  const sameName = async () => (await api('state')).courses.filter((c: { title: string }) => c.title === project.title);
+  await assert.rejects(api('import_chatgpt', { remoteId: 'wrong-id', project }), /网页分支/);
+  assert.equal((await sameName()).length, 0);
+  assert.deepEqual(await mappings(), {});
+
+  const first = await read('project-first');
+  created.push(first.courseId);
+  const second = await read('project-second');
+  assert.equal((await sameName()).length, 1);
+  assert.equal(await location(first.id), first.courseId);
+  assert.equal(await location(second.id), first.courseId);
+  assert.deepEqual(await mappings(), { [project.id]: first.courseId });
+  const { courseId, sectionId } = await api('create_folder', { level: 'course', title: project.title });
+  created.push(courseId);
+  await assert.rejects(read('project-duplicate'), /同名课程/);
+  await assert.rejects(read('project-wrong', sectionId), /课程已不存在/);
+  assert.deepEqual(await mappings(), { [project.id]: first.courseId });
+
+  const chosen = await read('project-existing', courseId);
+  assert.equal(await location(chosen.id), courseId);
+  await api('create_or_update_hierarchy', { level: 'course', id: courseId, title: '重命名后的课程' });
+  assert.deepEqual(await mappings(), { [project.id]: courseId });
+  await api('move_node', { kind: 'thread', id: chosen.id, targetParentId: sectionId });
+  await read('project-existing', first.courseId, true);
+  assert.equal(await location(chosen.id), sectionId);
+  assert.deepEqual(await mappings(), { [project.id]: courseId });
+
+  const unfiled = await read('project-unfiled', null);
+  assert.deepEqual(await mappings(), { [project.id]: null });
+  await read('project-unfiled', courseId);
+  assert.equal(await location(unfiled.id), null);
+  const moved = await read('project-unfiled', courseId, true);
+  assert.equal(moved.id, unfiled.id);
+  assert.equal(moved.filed, true);
+  assert.equal(moved.added, 0);
+  assert.equal(await location(unfiled.id), courseId);
+  assert.deepEqual(await mappings(), { [project.id]: courseId });
+  await api('delete', { kind: 'course', id: courseId });
+  assert.deepEqual(await mappings(), {});
+  assert.equal(await location(unfiled.id), null);
+  await assert.rejects(read('project-deleted', courseId), /课程已不存在/);
+});
+
 test('history import, continuation, incremental sync, local edits, conflicts and opt-out', async () => {
   const { syncOpenHistory } = await import('../src/history.ts');
   const { remoteId } = source;
@@ -508,6 +575,9 @@ test('history import, continuation, incremental sync, local edits, conflicts and
   assert.ok(created && added === 1);
   assert.equal((await sync()).added, 0);
   assert.equal((await api('chatgpt_history'))[0].threadId, threadId);
+  const catalog = await api('chatgpt_history', { grouped: true });
+  assert.deepEqual(catalog.projects, [{ id: 'g-p-stats', title: '概率统计' }, { id: 'g-p-empty', title: '网络', empty: true }]);
+  assert.deepEqual(catalog.items, [{ remoteId, title: source.title, open: true, pinned: true, projectId: 'g-p-stats', threadId, autoSync: true }]);
   assert.ok(jobs.slice(start).every((j) => (j as Dispatch & { type: string }).type.startsWith('HISTORY_')));
   const records = () => api('get_thread_messages', { threadId });
   const first = await records();
@@ -627,6 +697,95 @@ test('model discovery, selection, side-chat persistence and compare models', asy
   });
   assert.equal(compared.chatgptModel, 'Thinking');
   assert.equal(compared.geminiModel, '更深入的分析 高');
+});
+
+test('course folders provide live, scoped attachments without importing copies into SQLite', async (t) => {
+  const { prepareAgentJob } = await import('../src/piRunner.ts');
+  const base = mkdtempSync(join(tmpdir(), 'chatbase-course-'));
+  const root = join(base, 'notes');
+  const ads = join(root, 'Course', 'ADS');
+  const sub = join(ads, '讲义');
+  const other = join(base, 'other');
+  mkdirSync(sub, { recursive: true });
+  mkdirSync(other);
+  const path = join(sub, '第一讲.md');
+  writeFileSync(path, '树的旋转');
+  writeFileSync(join(root, '不可见.md'), 'unrelated');
+  writeFileSync(join(ads, '第二讲.md'), '摘要');
+  symlinkSync(other, join(ads, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+  const { courseId, sectionId } = await api('create_folder', { level: 'course', title: 'ADS' });
+  const { id: threadId } = await api('create_thread', { sectionId, title: '测试' });
+  const { id: unfiled } = await api('create_thread', { title: '未归档' });
+  const set = (directory: string | null) => api('set_course_folder', { courseId, directory });
+  const settings = (directory: string | null) => api('set_library_settings', { directory, enabled: false });
+  t.after(async () => {
+    await settings(null);
+    for (const id of [threadId, unfiled]) await api('delete', { kind: 'thread', id });
+    await api('delete', { kind: 'course', id: courseId });
+    rmSync(base, { recursive: true, force: true });
+  });
+  await settings(root);
+  await assert.rejects(api('list_library_files'), /关闭/);
+  const { folder } = await set(ads);
+  assert.deepEqual((await set('Course/ADS')).folder, folder);
+  const selectedFolder = async () => (await api('state')).courses.find((c: { id: string }) => c.id === courseId)?.folder;
+  assert.deepEqual(await selectedFolder(), { id: folder.id, path: 'Course/ADS' });
+  await assert.rejects(set(other), /相对路径/);
+  await assert.rejects(set(path), /文件夹/);
+  await assert.rejects(set('Course/ADS/link'), /相对路径/);
+  const list = (params = {}) => api('list_course_files', { courseId, folderId: folder.id, ...params });
+  const first = await list({ limit: 1 });
+  assert.deepEqual(first.entries, [{ type: 'directory', path: '讲义' }]);
+  assert.equal(first.nextOffset, 1);
+  assert.equal((await list({ offset: 1 })).entries[0].file.name, '第二讲.md');
+  await assert.rejects(list({ path: '..' }), /相对路径/);
+  assert.equal((await list({ query: '不可见' })).entries.length, 0);
+  const { file } = (await list({ query: '第一讲' })).entries[0];
+  assert.equal(file.path, '讲义/第一讲.md');
+  assert.equal(file.size, Buffer.byteLength('树的旋转'));
+  assert.equal((await list({ path: '讲义' })).entries[0].file.id, file.id);
+  assert.equal((await api('list_materials', { courseId })).length, 0);
+  const request = { threadId, provider: 'chatgpt-web', content: '阅读资料', materialIds: [file.id] };
+  const start = jobs.length;
+  await assert.rejects(api('send', { ...request, threadId: unfiled }), /不属于当前课程/);
+  await api('move_node', { kind: 'thread', id: threadId, targetParentId: null });
+  await assert.rejects(api('send', request), /不属于当前课程/);
+  await api('move_node', { kind: 'thread', id: threadId, targetParentId: courseId });
+  await assert.rejects(api('send', { ...request, materialIds: [file.id.replace(file.path, '../不可见.md')] }), /相对路径/);
+  await assert.rejects(api('send', { ...request, materialIds: [file.id, file.id] }), /同名/);
+  await assert.rejects(api('send', { ...request, side: true }), /旁路/);
+  assert.equal(jobs.length, start);
+  const agent = await prepareAgentJob({ ...request, mode: 'ask', instruction: '解释', model: 'test' });
+  assert.match(agent.message, /树的旋转/);
+  const expected = { name: '第一讲.md', type: 'text/markdown', base64: Buffer.from('树的旋转').toString('base64') };
+  await api('send', request);
+  assert.deepEqual(jobs.at(-1)?.attachments, [expected]);
+  const saved = await api('save_text_material', { courseId, name: '笔记.md', content: '笔记' });
+  await api('compare', { ...request, materialIds: [file.id, saved.id] });
+  for (const job of jobs.slice(-2)) {
+    assert.deepEqual(job.attachments?.[0], expected);
+    assert.equal(job.attachments?.[1].name, '笔记.md');
+  }
+  await api('delete_material', { id: saved.id });
+  writeFileSync(path, '文件已更新！');
+  await assert.rejects(api('send', request), /已更新/);
+  const fresh = (await list({ query: '第一讲' })).entries[0].file;
+  assert.notEqual(fresh.id, file.id);
+  writeFileSync(join(ads, '大文件.pdf'), '');
+  truncateSync(join(ads, '大文件.pdf'), 21 * 1024 * 1024);
+  const big = (await list({ query: '大文件' })).entries[0].file;
+  await assert.rejects(api('send', { ...request, materialIds: [big.id] }), /20 MB/);
+  await settings(other);
+  assert.equal(await selectedFolder(), undefined);
+  await assert.rejects(list(), /已变更/);
+  await assert.rejects(api('send', request), /已变更/);
+  await settings(root);
+  assert.equal((await selectedFolder()).id, folder.id);
+  await set('Course/ADS/讲义');
+  await assert.rejects(api('send', { ...request, materialIds: [fresh.id] }), /已变更/);
+  await set(null);
+  assert.equal(await selectedFolder(), undefined);
+  assert.equal(readFileSync(path, 'utf8'), '文件已更新！');
 });
 
 test('course files remain local until explicitly attached and cannot cross courses', async () => {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, Bot, Check, ChevronDown, Columns2, FileText, Inbox, Paperclip, Search, Trash2, Upload, X } from 'lucide-react';
+import { BookOpen, Bot, Check, ChevronDown, Columns2, FileText, FolderOpen, Inbox, Paperclip, Search, Trash2, Upload, X } from 'lucide-react';
+import { CourseFiles, CourseFolderDialog } from './CourseFolder';
 import { PROVIDER_META, type CourseNode } from '../types/study';
 import { MAX_MATERIAL_BYTES, MAX_MATERIALS, type CourseMaterial } from '../../../../shared/bridge';
 import { api } from '../api';
@@ -25,6 +26,7 @@ function usePopup() {
     }
     function escape(event: KeyboardEvent) {
       if (event.key === 'Escape') {
+        event.preventDefault();
         setOpen(false);
         trigger.current?.focus();
       }
@@ -95,7 +97,7 @@ const heading = 'px-2.5 py-1.5 text-xs text-[var(--text-muted)]';
 export function CoursePicker({ courses, parentId, onMove }: {
   courses: CourseNode[];
   parentId: string | null;
-  onMove: (sectionId: string | null) => Promise<boolean>;
+  onMove: (parentId: string | null) => Promise<boolean>;
 }) {
   const { open, setOpen, root, trigger } = usePopup();
   const [query, setQuery] = useState('');
@@ -110,6 +112,7 @@ export function CoursePicker({ courses, parentId, onMove }: {
   const current = group?.sections.find((s) => s.id === parentId);
   const short = current ? `${current.code} ${current.title}`.trim() : course?.title ?? group?.label ?? '未归档';
   const location = group && current ? `${group.title} / ${short}` : group?.title ?? short;
+  const matchingCourses = courses.filter((c) => c.title.toLowerCase().includes(query.trim().toLowerCase()));
   const results = groups.map((g) => ({
     ...g, sections: g.sections.filter((s) =>
       `${g.title} ${s.code} ${s.title}`.toLowerCase().includes(query.trim().toLowerCase())),
@@ -143,6 +146,14 @@ export function CoursePicker({ courses, parentId, onMove }: {
                 {!parentId && <Check size={15} className="ml-auto" />}
               </button>
             )}
+            {matchingCourses.map((c) => (
+              <button type="button" key={c.id} className={option} onClick={() => move(c.id)}
+                aria-label={`移至课程 ${c.title}`} aria-pressed={parentId === c.id}>
+                <BookOpen size={15} /><span className="truncate">{c.title}</span>
+                {c.folder && <FolderOpen size={14} className="text-[var(--text-muted)]" />}
+                {parentId === c.id && <Check size={15} className="ml-auto" />}
+              </button>
+            ))}
             {results.map((g) => (
               <div key={g.id} className="mt-1 border-t border-[var(--border-subtle)] pt-1">
                 <div className={heading}>{g.title}</div>
@@ -155,7 +166,7 @@ export function CoursePicker({ courses, parentId, onMove }: {
                 ))}
               </div>
             ))}
-            {!results.length && <div className={heading}>没有匹配的小节</div>}
+            {!results.length && !matchingCourses.length && <div className={heading}>没有匹配的课程或小节</div>}
           </div>
         </div>
       )}
@@ -176,21 +187,33 @@ function sizeLabel(size: number) {
   return size < 1048576 ? `${Math.ceil(size / 1024)} KB` : `${(size / 1048576).toFixed(1)} MB`;
 }
 
+export function currentMaterials(picked: CourseMaterial[], course: CourseNode | undefined, files: CourseMaterial[]) {
+  return picked.flatMap((file) => {
+    if (file.folderId) return file.courseId === course?.id && file.folderId === course?.folder?.id ? [file] : [];
+    const saved = files.find((item) => item.id === file.id);
+    return saved ? [saved] : [];
+  });
+}
+
 export function MaterialPicker({ course, files, selected, onSelect, busy }: {
   course?: CourseNode;
   files: CourseMaterial[];
   selected: CourseMaterial[];
-  onSelect: (ids: string[]) => void;
+  onSelect: (files: CourseMaterial[]) => void;
   busy: boolean;
 }) {
   const { open, setOpen, root, trigger } = usePopup();
   const input = useRef<HTMLInputElement>(null);
   const [saving, setSaving] = useState(false);
+  const [settings, setSettings] = useState(false);
+  const [uploads, setUploads] = useState(false);
+  const showFolder = !!course?.folder && !uploads;
   const [error, setError] = useState('');
   const ids = selected.map((file) => file.id);
   async function upload(batch: File[]) {
     if (!batch.length) return;
     setSaving(true);
+    setUploads(true);
     setError('');
     try {
       for (const file of batch) {
@@ -205,24 +228,25 @@ export function MaterialPicker({ course, files, selected, onSelect, busy }: {
   }
   function toggle(file: CourseMaterial) {
     setError('');
-    if (ids.includes(file.id)) return onSelect(ids.filter((id) => id !== file.id));
+    if (ids.includes(file.id)) return onSelect(selected.filter((item) => item.id !== file.id));
+    if (!file.size) return setError('无法发送空文件');
     if (selected.some((f) => f.name === file.name)) return setError('一次只能发送一份同名资料');
     if (ids.length >= MAX_MATERIALS || selected.reduce((sum, f) => sum + f.size, file.size) > MAX_MATERIAL_BYTES)
       return setError('单次最多选择 5 份资料，合计不超过 20 MB');
-    onSelect([...ids, file.id]);
+    onSelect([...selected, file]);
   }
   async function remove(file: CourseMaterial) {
     if (!window.confirm(`从本地资料库删除「${file.name}」？此操作无法撤销。`)) return;
     setError('');
     try {
       await api('delete_material', { id: file.id });
-      onSelect(ids.filter((id) => id !== file.id));
+      onSelect(selected.filter((item) => item.id !== file.id));
     } catch { setError('删除失败，请重试'); }
   }
   return (
     <div ref={root}>
       <button type="button" className={tool} ref={trigger} aria-expanded={open} aria-label="课程资料库与上传文件"
-        title="课程资料库与上传文件" onClick={() => setOpen(!open)}>
+        title="课程资料库与上传文件" onClick={() => { setOpen(!open); setUploads(false); setError(''); }}>
         <Paperclip size={16} strokeWidth={1.7} />
         <span className="hidden @[600px]:inline group-data-[dual]:hidden">资料</span>
       </button>
@@ -230,41 +254,63 @@ export function MaterialPicker({ course, files, selected, onSelect, busy }: {
         void upload(Array.from(e.target.files ?? []));
         e.target.value = '';
       }} />
+      {settings && course && <CourseFolderDialog course={course} onClose={(saved) => {
+        setSettings(false);
+        setUploads(false);
+        if (saved) { setOpen(true); setError(''); }
+      }} />}
       {open && (
-        <div className={panel}>
-          <div className="flex items-center justify-between gap-2 p-2">
-            <div className="font-medium">本地课程资料库</div>
-            <button type="button" disabled={saving} onClick={() => input.current?.click()}
-              className="flex items-center gap-1.5 shrink-0 rounded-full bg-[var(--text-primary)] text-[var(--bg-canvas)] px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50">
-              <Upload size={14} />{saving ? '保存中…' : '上传文件'}
+        <div className={`${popup} left-0 w-[min(380px,100cqw)] max-h-[calc(100dvh-255px)] overflow-y-auto overscroll-contain`}>
+          <div className="flex items-center gap-1 p-1 text-xs">
+            {course?.folder ? <>
+              <button type="button" aria-pressed={showFolder} onClick={() => { setUploads(false); setError(''); }}
+                className="flex gap-1.5 items-center rounded-lg px-2 py-2 cursor-pointer aria-pressed:bg-[var(--bg-active)]"><FolderOpen size={14} />课程文件夹</button>
+              <button type="button" aria-pressed={uploads} onClick={() => { setUploads(true); setError(''); }}
+                className="rounded-lg px-2 py-2 cursor-pointer aria-pressed:bg-[var(--bg-active)]">已上传 {files.length}</button>
+            </> : <div className="font-medium text-[13px] px-1.5 truncate">{course ? course.title + ' · 资料' : '本地课程资料库'}</div>}
+            <span className="flex-1" />
+            {course && <button type="button" disabled={saving || busy} onClick={() => { setOpen(false); setSettings(true); }}
+              className="text-[var(--text-secondary)] cursor-pointer hover:text-[var(--text-primary)] py-2 px-1.5">
+              {course.folder ? '管理文件夹' : '关联文件夹'}
+            </button>}
+          </div>
+          {course?.folder && showFolder ? (
+            <CourseFiles key={course.folder.id} courseId={course.id} folder={course.folder} ids={ids} disabled={busy} onToggle={toggle} />
+          ) : <>
+            <div className="max-h-[min(36vh,300px)] overflow-y-auto overscroll-contain">
+              {files.map((file) => (
+                <div key={file.id} className="flex items-center">
+                  <button type="button" disabled={busy} className={`${option} min-w-0 flex-1 aria-pressed:bg-[var(--bg-active)]`}
+                    aria-pressed={ids.includes(file.id)} title={`${file.name} · ${sizeLabel(file.size)}`} onClick={() => toggle(file)}>
+                    {ids.includes(file.id) ? <Check size={16} /> : <FileText size={16} />}
+                    <span className="flex-1 truncate">{file.name}</span>
+                  </button>
+                  <button type="button" disabled={busy} aria-label={`删除资料 ${file.name}`} title="从资料库删除"
+                    className="p-2 text-[var(--text-muted)] hover:text-red-500 cursor-pointer" onClick={() => remove(file)}>
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <button type="button" disabled={saving} onClick={() => input.current?.click()} className={option}>
+              <Upload size={15} />{saving ? '保存中…' : '上传文件'}
             </button>
-          </div>
-          <div className="max-h-[min(36vh,300px)] overflow-y-auto overscroll-contain">
-            {files.map((file) => (
-              <div key={file.id} className="flex items-center">
-                <button type="button" disabled={busy} className={`${option} min-w-0 flex-1 aria-pressed:bg-[var(--bg-active)]`}
-                  aria-pressed={ids.includes(file.id)} title={`${file.name} · ${sizeLabel(file.size)}`} onClick={() => toggle(file)}>
-                  {ids.includes(file.id) ? <Check size={16} /> : <FileText size={16} />}
-                  <span className="flex-1 truncate">{file.name}</span>
-                </button>
-                <button type="button" disabled={busy} aria-label={`删除资料 ${file.name}`} title="从资料库删除"
-                  className="p-2 text-[var(--text-muted)] hover:text-red-500 cursor-pointer" onClick={() => remove(file)}>
-                  <Trash2 size={14} />
-                </button>
-              </div>
-            ))}
-          </div>
+          </>}
           {error && <div role="alert" className="text-xs text-red-500 px-2.5 pb-2 break-words">{error}</div>}
+          {selected.length > 0 && <div className="flex items-center justify-between gap-2 pt-1.5 mt-1 px-2 pb-0.5 border-t border-[var(--border-subtle)] text-xs">
+            <span className="text-[var(--text-secondary)]">已选 {selected.length} 份 · {sizeLabel(selected.reduce((sum, f) => sum + f.size, 0))}</span>
+            <button type="button" onClick={() => { setOpen(false); trigger.current?.focus(); }}
+              className="px-3 py-1.5 rounded-full bg-[var(--text-primary)] text-[var(--bg-canvas)] cursor-pointer">完成</button>
+          </div>}
         </div>
       )}
     </div>
   );
 }
 
-export function AgentButton() {
+export function AgentButton({ onClick }: { onClick: () => void }) {
   return (
-    <button type="button" disabled title="本地 Agent · 待接入" aria-label="本地 Agent，待接入"
-      className="inline-flex items-center gap-1.5 px-2 h-8 text-[13px] text-[var(--text-muted)] cursor-not-allowed">
+    <button type="button" onClick={onClick} title="本地 Agent · 临时问答与改写" aria-label="本地 Agent" className={tool}>
       <Bot size={17} strokeWidth={1.7} />
       <span className="hidden @[660px]:inline group-data-[dual]:hidden">本地 Agent</span>
     </button>

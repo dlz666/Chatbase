@@ -1,7 +1,8 @@
 import chatgpt from './adapters/chatgpt.adapter';
 import gemini from './adapters/gemini.adapter';
 import claude from './adapters/claude.adapter';
-import { historyLinks, readPageHistory } from './adapters/history';
+import { readSidebar, sidebarCatalog } from './adapters/sidebar';
+import { readPageHistory } from './adapters/history';
 import type { Dispatch, Widget } from '../../../shared/bridge';
 
 declare global {
@@ -33,13 +34,16 @@ function runExclusive(task: () => Promise<unknown>, reply: (res?: unknown) => vo
   return true;
 }
 
-const onMessage = (job: Dispatch & { id: string; type: string; offset?: number }, _: chrome.runtime.MessageSender, reply: (res?: unknown) => void) => {
+const onMessage = (job: Dispatch & { id: string; type: string; offset?: number; expand?: boolean }, _: chrome.runtime.MessageSender, reply: (res?: unknown) => void) => {
   if (job.provider !== `${location.hostname.split('.')[0]}-web`) return;
 
   if (job.type === 'READY') {
     return reply({ state: busy ? 'STREAMING' : site.checkReadyState(), remoteId: site.remoteId(), hasAnswers: site.hasAnswers(), draft: site.draftState(job.text), temporary: site.temporary() });
   }
-  if (job.provider === 'chatgpt-web' && job.type === 'HISTORY_LIST') return reply(historyLinks());
+  if (job.provider === 'chatgpt-web' && job.type === 'HISTORY_LIST') {
+    if (!job.expand || busy) return reply(sidebarCatalog());
+    return runExclusive(readSidebar, reply, '侧栏正在读取');
+  }
   if (job.provider === 'chatgpt-web' && job.type === 'HISTORY_READ' && job.remoteId)
     return runExclusive(() => readPageHistory(chatgpt, job.remoteId!, job.offset ?? 0), reply, '网页正在处理消息');
   if (job.type === 'TRY_SPA_NEW_CHAT') {

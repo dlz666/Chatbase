@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Chatbase · 图片提问导入测试</title>
+<main></main>
+<section id="local"></section>
+<pre role="status">正在测试…</pre>
+<script type="module">
+  import React from 'react';
+  import { createRoot } from 'react-dom/client';
+  import { QuestionContent } from '../src/components/QuestionContent';
+  import chatgpt from '../../extension/src/adapters/chatgpt.adapter';
+  import { readPageHistory } from '../../extension/src/adapters/history';
+
+  const main = document.querySelector('main'), local = document.querySelector('#local');
+  const status = document.querySelector('pre');
+  const reader = { ...chatgpt, remoteId: () => 'test', checkReadyState: () => 'IDLE', temporary: () => false };
+  const read = (offset = 0) => readPageHistory(reader, 'test', offset);
+  function check(ok, message) { if (!ok) throw Error(message); }
+  try {
+    main.innerHTML = '<div data-turn-key="first"><div data-chatgpt-assistant-response data-final-response>回答一</div></div>';
+    check((await read()).pending, '回复先于提问出现时应等待');
+    const canvas = document.createElement('canvas');
+    canvas.width = 160;
+    canvas.height = 60;
+    canvas.getContext('2d').fillText('2 + 3 = ?', 10, 30);
+    const image = URL.createObjectURL(await new Promise(resolve => canvas.toBlob(resolve)));
+    main.firstChild.insertAdjacentHTML('afterbegin', `
+      <div data-accepted-prompt-id="img1"><button><img alt="题图" src="${image}"></button></div>
+      <div data-chatgpt-assistant-response>中间结果</div>`);
+    main.insertAdjacentHTML('beforeend', `
+      <div data-turn-key="second">
+        <div data-accepted-prompt-id="text2"><div data-user-message-bubble data-message-id="old-key">接着讲</div></div>
+        <div data-chatgpt-assistant-response data-final-response><span data-d-component="loading-block"></span></div>
+      </div>`);
+    check((await read()).pending, '卡片仍在加载时应等待');
+    const answer = main.querySelector('[data-turn-key="second"] [data-final-response]');
+    answer.textContent = '回答';
+    const changing = read();
+    answer.textContent = '回答二';
+    check((await changing).pending, '节点未换但内容变化时应等待');
+    const snapshot = await read();
+    check(snapshot.turns?.length === 2 && snapshot.keys[0].startsWith('img1:') && snapshot.keys[1].startsWith('old-key:'), '图片及文字提问的匹配键');
+    check(snapshot.turns[0].answer.content === '回答一' && snapshot.turns[1].question === '接着讲', '提问和最终回复一一对应');
+    check((await read(2)).turns.length === 0, '重复同步不再导入');
+    URL.revokeObjectURL(image);
+    createRoot(local).render(React.createElement(QuestionContent, { text: snapshot.turns[0].question }));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const img = local.querySelector('img');
+    check(img?.src.startsWith('data:image/png') && !local.textContent.includes('base64'), '本地应显示图片');
+    await img.decode();
+    check(img.naturalWidth === 160, '原网页图片地址失效后仍可显示');
+    status.textContent = 'PASS · 延迟加载、纯图片提问、最终回复、增量同步和图片显示';
+  } catch (error) { status.textContent = 'FAIL · ' + error.stack; }
+</script>

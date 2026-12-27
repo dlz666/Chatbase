@@ -250,8 +250,9 @@ export async function send(data: unknown, notify: (event: object) => void) {
         saveFigures(archivedId, reply.figures);
       });
     } else {
+      const attachments = await loadAttachments(threadId, input.materialIds);
       const payload = plan(input);
-      payload.attachments = loadAttachments(threadId, input.materialIds);
+      payload.attachments = attachments;
       const reply = await dispatch(payload, stream);
       db.transaction(() => {
         addMessage(threadId, { role: 'user', rawContent: content, attachmentNames: payload.attachments?.map((f) => f.name) });
@@ -275,7 +276,8 @@ export async function compare(data: unknown) {
     .extend({ chatgptModel: modelStr, geminiModel: modelStr, chatgptThinkingLevel: levelStr, geminiThinkingLevel: levelStr })
     .parse(data);
   binding(threadId, 'chatgpt-web');
-  const payload = { ...migration(context(threadId), content), attachments: loadAttachments(threadId, ids) };
+  const attachments = await loadAttachments(threadId, ids);
+  const payload = { ...migration(context(threadId), content), attachments };
   const [a, b] = await Promise.all([
     dispatch({ provider: 'chatgpt-web', model: chatgptModel, thinkingLevel: chatgptThinkingLevel, temporary, ...payload }),
     dispatch({ provider: 'gemini-web', model: geminiModel, thinkingLevel: geminiThinkingLevel, ...payload }),

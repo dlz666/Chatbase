@@ -14,7 +14,16 @@ export interface CourseMaterial {
   courseId: string | null;
   name: string;
   size: number;
+  folderId?: string;
+  path?: string;
 }
+
+export type CourseFolder = { id: string; path: string };
+export type CourseListing = {
+  entries: ({ type: 'directory'; path: string } | { type: 'file'; path: string; file: CourseMaterial })[];
+  nextOffset: number | null;
+  skipped: number;
+};
 
 export interface Attachment {
   name: string;
@@ -116,7 +125,16 @@ export interface Answer {
   widget?: Widget;
 }
 
+export interface HistoryCatalog {
+  items: HistoryItem[];
+  projects: { id: string; title: string; empty?: boolean }[];
+  incomplete?: boolean;
+}
+
 export interface HistoryItem {
+  pinned?: boolean;
+  projectId?: string;
+  localOnly?: boolean;
   remoteId: string;
   title: string;
   open: boolean;

@@ -1,17 +1,12 @@
-import type { Answer, HistoryItem, HistorySnapshot } from '../../../../shared/bridge';
+import type { Answer, HistorySnapshot } from '../../../../shared/bridge';
+
+import { sidebarCatalog } from './sidebar';
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
 
-export function historyLinks(): HistoryItem[] {
-  const items = new Map<string, HistoryItem>();
-  for (const a of document.querySelectorAll<HTMLAnchorElement>('nav a[href], aside a[href], [data-testid*="sidebar"] a[href]')) {
-    const url = new URL(a.href, location.href);
-    const id = url.pathname.match(/\/c\/([\w-]{1,160})\/?$/)?.[1];
-    const title = normalize(a.innerText || a.textContent || a.title).slice(0, 512);
-    if (id && url.origin === location.origin && title) items.set(id, { remoteId: id, title, open: false });
-  }
-  return [...items.values()];
+export function historyLinks() {
+  return sidebarCatalog().items;
 }
 
 type Reader = {
@@ -22,13 +17,18 @@ type Reader = {
   userContent: (node: HTMLElement) => Promise<string>;
 };
 
-const user = '[data-user-message-bubble],[data-message-author-role="user"],article[data-turn="user"]';
+// Image-only prompts have an accepted prompt container but no text bubble.
+const user = '[data-accepted-prompt-id],[data-user-message-bubble],[data-message-author-role="user"],article[data-turn="user"]';
 const assistant = '[data-chatgpt-assistant-response],[data-message-author-role="assistant"],article[data-turn="assistant"]';
 const selector = user + ',' + assistant;
 function nodes() {
   const root = document.querySelector('main') ?? document;
-  return [...root.querySelectorAll<HTMLElement>(selector)].filter((node) =>
+  const rows = [...root.querySelectorAll<HTMLElement>(selector)].filter((node) =>
     !node.parentElement?.closest(selector) && !node.closest('[hidden],[aria-hidden=true]'));
+  // Only discard intermediate output when the same turn has a visible final answer.
+  const finished = new Set(rows.filter(row => row.matches(assistant) && row.hasAttribute('data-final-response'))
+    .map(row => row.closest('[data-turn-key]')).filter(Boolean));
+  return rows.filter(row => row.matches(user) || row.hasAttribute('data-final-response') || !finished.has(row.closest('[data-turn-key]')));
 }
 
 export function lastChatGPTTurn() {
@@ -45,6 +45,12 @@ export function lastChatGPTTurn() {
 }
 
 function fingerprint(node: HTMLElement) {
+  // Preserve the keys of text prompts imported before we started reading the wrapper.
+  if (node.hasAttribute('data-accepted-prompt-id')) {
+    const bubble = node.querySelector<HTMLElement>('[data-user-message-bubble],[data-message-author-role="user"]');
+    if (bubble) node = bubble;
+    else if (node.dataset.acceptedPromptId) return node.dataset.acceptedPromptId;
+  }
   const id = node.dataset.messageId || node.querySelector<HTMLElement>('[data-message-id]')?.dataset.messageId;
   if (id) return id;
   const clone = node.cloneNode(true) as HTMLElement;
@@ -55,36 +61,41 @@ function fingerprint(node: HTMLElement) {
   return text.length + '-' + value;
 }
 
-function verify(site: Reader, id: string) {
+function ready(site: Reader, id: string) {
   if (site.remoteId() !== id || site.temporary()) throw Error('会话已切换或为临时对话');
   const status = site.checkReadyState();
   if (status === 'CAPTCHA_REQUIRED' || status === 'LOGIN_REQUIRED') throw Error(status);
-  if (status === 'STREAMING') throw Error('网页正在生成回复，请完成后重试');
+  return status === 'IDLE';
 }
 
-function checkOrder(rows: HTMLElement[]) {
+const loading = '.result-streaming,.streaming-animation,[data-is-streaming=true],[role=progressbar]:not([aria-valuenow]),[data-d-component=loading-block]';
+function pendingReason(rows: HTMLElement[], offset: number) {
+  if (!rows.length || rows.length % 2 || rows.length < offset * 2 ||
+      rows.some((n, i) => !n.matches(i % 2 ? assistant : user)))
+    return '网页尚未显示完整的问答记录';
   const numbers = new Set<number>();
   for (const row of rows) {
+    if (row.matches(loading) || row.querySelector(loading)) return '网页中的图文仍在加载';
     const n = row.closest('[data-testid^="conversation-turn-"]')?.getAttribute('data-testid')?.match(/^conversation-turn-(\d+)$/);
     if (n) numbers.add(Number(n[1]));
   }
   const indices = [...numbers];
   if (indices.some((n, i) => i ? n !== indices[i-1] + 1 : n > 1))
-    throw Error('请在原网页加载完整历史后重试');
-  if (!rows.length || rows.length % 2 || rows.some((n, i) => !n.matches(i % 2 ? assistant : user)))
-    throw Error('网页没有完整的问答记录，请等待加载完成');
+    return '原网页尚未加载完整历史';
 }
 
-export async function readPageHistory(site: Reader, remoteId: string, offset: number): Promise<HistorySnapshot> {
-  verify(site, remoteId);
+export async function readPageHistory(site: Reader, remoteId: string, offset: number): Promise<HistorySnapshot | { pending: string }> {
+  const changing = { pending: '网页问答仍在更新' };
+  if (!ready(site, remoteId)) return changing;
   const initial = nodes();
+  const pending = pendingReason(initial, offset);
+  if (pending) return { pending };
+  const text = initial.map(node => node.textContent);
   await pause(650);
-  verify(site, remoteId);
+  if (!ready(site, remoteId)) return changing;
   const rows = nodes();
-  if (rows.length !== initial.length || rows.some((el, i) => el !== initial[i]) ||
-      rows.some((el) => el.querySelector('.result-streaming,[data-is-streaming=true],[role=progressbar]:not([aria-valuenow])')))
-    throw Error('网页正在加载，请稍后再同步');
-  checkOrder(rows);
+  if (rows.length !== initial.length || rows.some((el, i) => el !== initial[i] || el.textContent !== text[i]) ||
+      pendingReason(rows, offset)) return changing;
   const title = historyLinks().find((item) => item.remoteId === remoteId)?.title ??
     document.title.replace(/^ChatGPT\s*[-–—|]\s*|\s*[-–—|]\s*ChatGPT$/i, '').trim().slice(0, 512);
   const keys: string[] = [], turns: HistorySnapshot['turns'] = [];
@@ -92,15 +103,15 @@ export async function readPageHistory(site: Reader, remoteId: string, offset: nu
     const prompt = rows[i], response = rows[i+1];
     keys.push(fingerprint(prompt) + ':' + fingerprint(response));
     if (i / 2 < offset) continue;
-    verify(site, remoteId);
+    if (!ready(site, remoteId)) return changing;
     const question = await site.userContent(prompt);
+    if (!question.trim() || /!\[[^\]]*\]\(blob:/.test(question)) return { pending: '提问文字或图片尚未加载完成' };
     const answer = await site.capture(response);
-    if (!question || (!answer.content && !answer.widget)) throw Error('有消息无法读取，未写入不完整的对话');
+    if (!answer.content.trim() && !answer.widget) return { pending: '回答内容尚未加载完成' };
     turns.push({ question, answer });
   }
-  verify(site, remoteId);
+  if (!ready(site, remoteId)) return changing;
   const end = nodes();
-  if (end.length !== rows.length || end.some((node, i) => node !== rows[i]))
-    throw Error('读取过程中网页发生变化，请重试');
+  if (end.length !== rows.length || end.some((node, i) => node !== rows[i]) || pendingReason(end, offset)) return changing;
   return { remoteId, title: title && title !== 'ChatGPT' ? title : turns[0]?.question.slice(0, 40) ?? '', keys, turns };
 }

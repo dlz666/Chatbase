@@ -76,6 +76,7 @@ export interface ChapterNode {
 }
 
 export interface CourseNode {
+  folder?: import('../../../../shared/bridge.ts').CourseFolder;
   id: string;
   title: string;
   subtitle: string;

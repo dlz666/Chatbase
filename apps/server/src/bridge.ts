@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { WebSocket } from 'ws';
 import { z } from 'zod';
 import { MAX_SNAPSHOTS } from '../../../shared/snapshot.ts';
-import type { Dispatch, Answer, ModelListResult, Provider, HistoryItem, HistorySnapshot, DiagramNode } from '../../../shared/bridge.ts';
+import type { Dispatch, Answer, ModelListResult, Provider, HistoryCatalog, HistorySnapshot, DiagramNode } from '../../../shared/bridge.ts';
 
 export const extensionOrigin = 'chrome-extension://mcodlagmiicfeelikikmpbdindimnhhl';
 const getExpectedVersion = (): string => {
@@ -96,6 +96,16 @@ const historyAnswer = answerFields.extend({
 const historyItem = z.object({
   remoteId: z.string().regex(/^[\w-]{1,160}$/), title: z.string().max(512), open: z.boolean(),
 });
+const projectId = z.string().regex(/^[\w-]{1,200}$/);
+const listedItem = historyItem.extend({ pinned: z.boolean().optional(), projectId: projectId.optional() });
+const historyCatalog = z.union([
+  z.object({
+    items: z.array(listedItem),
+    projects: z.array(z.object({ id: projectId, title: z.string().trim().min(1).max(512), empty: z.boolean().optional() })),
+    incomplete: z.boolean().optional(),
+  }),
+  z.array(listedItem).transform((items) => ({ items, projects: [], incomplete: true })),
+]);
 const historySnapshot = historyItem.omit({ open: true }).extend({
   keys: z.array(z.string().min(1).max(256)).min(1),
   turns: z.array(z.object({ question: z.string().min(1), answer: historyAnswer })),
@@ -162,7 +172,7 @@ export function attach(client: WebSocket, notify: () => void) {
     }
     if (job.kind === 'HISTORY_LIST' || job.kind === 'HISTORY_READ') {
       if (event.type !== job.kind) return;
-      const parsed = (job.kind === 'HISTORY_LIST' ? z.array(historyItem) : historySnapshot).safeParse(event.result);
+      const parsed = (job.kind === 'HISTORY_LIST' ? historyCatalog : historySnapshot).safeParse(event.result);
       return parsed.success ? job.finish(parsed.data) : job.finish(undefined, '网页对话格式不完整，请刷新后重试');
     }
     if (job.kind === 'models') {
@@ -206,8 +216,8 @@ export const listModels = (provider: Provider) =>
 export const openChatGPT = (remoteId: string) =>
   sendBridgeRequest<{ opened: true }>('OPEN_CHATGPT', { type: 'OPEN_CHATGPT', provider: 'chatgpt-web', remoteId }, 15000, '打开原对话超时，请检查浏览器');
 
-export const listHistory = (watch?: string[]) =>
-  sendBridgeRequest<HistoryItem[]>('HISTORY_LIST', { type: 'HISTORY_LIST', provider: 'chatgpt-web', watch }, 15000, '读取对话列表超时');
+export const listHistory = (options: { watch?: string[]; grouped?: boolean }) =>
+  sendBridgeRequest<HistoryCatalog>('HISTORY_LIST', { type: 'HISTORY_LIST', provider: 'chatgpt-web', ...options }, 15000, '读取对话列表超时');
 
 export const readHistory = (remoteId: string, offset: number, openOnly: boolean) =>
   sendBridgeRequest<HistorySnapshot>('HISTORY_READ', { type: 'HISTORY_READ', provider: 'chatgpt-web', remoteId, offset, openOnly }, 180000, '读取对话超时，请打开原网页后重试');

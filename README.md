@@ -1,68 +1,171 @@
-# Chatbase
+<div align="center">
+  <img src="apps/desktop/assets/icon.png" width="64" height="64" alt="Chatbase" />
+  <h1>Chatbase</h1>
+  <p>A local-first, multi-platform AI conversation knowledge base — consolidate web chats into local storage, organize study materials by course, edit & prune context freely, and work alongside a local Agent.</p>
+  <p><strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a></p>
+</div>
 
-本地对话知识库。使用 Node.js 24 和 pnpm 10，在仓库根目录运行以下命令。
+![Chatbase Workspace Overview: 3-level course hierarchy, multi-platform threads, and LaTeX rendering](docs/images/overview.png)
+
+---
+
+## Key Features
+
+### 1. Consolidate Chats, Store Locally & Organize Study Materials
+
+- **Local-First SQLite Storage & Full-Text Search**: All conversations, revisions, annotations, LaTeX formulas, and rich visual snapshots live in your local `data/chatbase.db`. Built-in SQLite FTS5 trigram search (with substring fallback for queries under 3 characters) keeps even context-excluded messages searchable.
+- **3-Level Course Hierarchy**: Organize threads by **Course → Chapter → Section**, with drag-and-drop filing, pinning for key threads/sections, timeline filtering, and an **Unfiled** (`未归档`) fallback so deleting a course never wipes your chats or materials.
+- **One-Click ChatGPT History Import & Incremental Sync**: Automatically reads ChatGPT's **Pinned**, **Projects**, and **Recent** groups, maps each project to an existing or newly created local course, supports batch imports, and incrementally syncs open threads every 30 seconds in the background.
+- **Course Materials & Linked Local Folders**: Upload PDFs, Markdown files, or images directly into local SQLite for course-wide reuse, or link each course directly to a local study folder (no files copied into the database; browse subdirectories and search filenames recursively) and attach selected files on demand when asking a question.
+
+![Course-Linked Local Materials Folder: browse subdirectories, search filenames, and attach files on demand](docs/images/materials-folder.png)
+
+### 2. Multi-Platform Workflow
+
+- **One Browser Extension, Three Web AI Platforms**: Use the Chrome / Edge Web Bridge extension to drive your already signed-in **ChatGPT, Gemini, and Claude** web sessions directly — no extra API keys required.
+- **Switch Platforms Mid-Thread**: Seamlessly switch between ChatGPT, Gemini, Claude, or specific models within the same local conversation while carrying over your curated context.
+- **Dual Side-by-Side Comparison**: Choose **Dual Side-by-Side** (`双端并排`) to query ChatGPT and Gemini simultaneously, compare responses side by side, and adopt the better answer or merge both into the main thread.
+- **Native Session Continuity**: Reuses existing ChatGPT tabs cleanly instead of spawning clutter; provides per-platform **Original Chat** (`原对话`) links in the header and sidebar; supports **Sync Original** (`同步原文`) on the latest unedited reply to recover truncated text, images, and collapsible explanations.
+
+![Multi-Platform Dual Side-by-Side Comparison: query ChatGPT and Gemini together and adopt or merge into the thread](docs/images/multiplatform-compare.png)
+
+### 3. Edit Conversation Content & Prune Context
+
+- **Inline Editing & Revision History**: Edit any user prompt or assistant reply (including Markdown and LaTeX formulas). Original replies are always preserved so you can **Compare Original** (`对比原文`) or **Restore Original** (`还原原文`) at any time.
+- **Message-Level Context Pruning**: Toggle **Exclude from Context / Restore to Context** (`移出上下文 / 恢复上下文`) on any message. Pruned tangents collapse cleanly out of subsequent prompts while remaining stored and searchable locally.
+- **Smart Context Sync**: Small tweaks to the latest assistant reply (diff span ≤ 180 UTF-16 code units) are patched inline on your next follow-up. Older edits, context pruning, platform switches, or adopted comparisons automatically start a clean web session seeded with your exact kept context.
+- **Side Chat Scratchpad**: For quick clarifying questions, unfamiliar notation, or detours, open **Side chat** from the top bar, type `/side` in the composer, or highlight any text and click **Side chat**. Side chats automatically fold beneath the main thread without polluting main context, and can be promoted into context, pinned as inline annotations, or converted into standalone threads.
+
+![Message Revisions, Context Pruning, and Side Chat Drawer](docs/images/edit-prune-sidechat.png)
+
+### 4. Local Agent & Pi Integration
+
+- **In-Place Local Agent**: Click **Local Agent** (`本地 Agent`) in the composer or highlight any text and choose **Ask Agent** (`问 Agent`) / **Rewrite** (`改写`) to invoke an isolated, tool-free Pi RPC process. Save answers as inline annotations, preview and append to the message body, or send to Side chat; rewrites render a character-level diff preview directly beneath the target message before you accept. Supports attached text files, text-extractable PDFs (up to 60,000 chars total), and images, with independent model and thinking-level controls.
+- **Built-In Pi Terminal (`Ctrl+J`)**: Toggle a native Pi terminal inside the desktop app with one-click current-thread or text-selection quoting, drag-to-resize height, maximize mode, and persistent sessions while collapsed.
+- **Pi MCP Knowledge Base & Study Library Access**: Automatically registers Chatbase in `~/.pi/agent/mcp.json` so Pi can search and organize your courses and threads. Batch renames/moves via `propose_thread_organization` appear in **Pi MCP** for preview, batch apply, or atomic rollback on conflict. Enable read-only library access in **Settings** (`设置`) to let Pi browse and read your local notes directory on demand.
+
+![Local Agent Selection Rewrite Diff Preview and Independent Model/Materials Bar](docs/images/local-agent.png)
+
+---
+
+## How to Use
+
+### Prerequisites
+
+- **Node.js 24** and **pnpm 10**
+- **Chrome 116+** or an equivalent version of **Edge** (for the Web Bridge extension)
+- *(Optional)* **Pi** installed locally (verified on Pi 1.12.0) for Local Agent, Pi Terminal, and MCP workflows
+
+### 1. Install & Launch
+
+Run from the repository root:
 
 ```powershell
 pnpm install
 pnpm build
-pnpm test
-pnpm dev
 ```
 
-打开 [Chatbase](http://localhost:5173)。后端只监听 `127.0.0.1:4318`。已单独运行前端时，可以用 `pnpm --filter @chatbase/server start` 启动后端。
+Choose how to run Chatbase:
 
-## 本地数据
+- **Desktop App (Recommended — includes built-in Pi Terminal & system tray)**:
+  ```powershell
+  pnpm desktop          # Build and launch the Electron desktop app
+  pnpm desktop:dev      # Desktop app with web hot-reload
+  pnpm desktop:pack     # Build Windows installer & portable directory (apps/desktop/release)
+  ```
+- **Web App (Browser Mode)**:
+  ```powershell
+  pnpm dev              # Start both frontend and local backend
+  ```
+  Open [http://localhost:5173](http://localhost:5173). The backend listens only on `127.0.0.1:4318`. If running the frontend separately, start the backend with `pnpm --filter @chatbase/server start`.
 
-- 首次启动会在 `data/chatbase.db` 创建空知识库。可以直接开始新聊天或导入网页对话，无需先创建课程。删除最后一门课程后，原有对话和资料会保留在“未归档”。
-- 可用 `CHATBASE_DB` 指定其他数据库路径。备份前请停止服务，连同存在的 `-wal` 和 `-shm` 文件一起复制。本地数据库未加密。
-- 搜索使用 FTS5 trigram，少于三个字符时按子串匹配。修改、恢复和重命名会同步更新索引。移出上下文的消息仍可检索。
-- 界面通过 `/ws/ui` 收到变更后刷新；流式草稿只在内存中显示。完成后再将干净的提问和回复一起写入数据库。网页中断时先检查对应标签页，避免重复提交。
+### 2. Install & Connect the Browser Bridge Extension
 
-## Chrome / Edge 扩展
+1. Open Chrome or Edge Extensions (`chrome://extensions` / `edge://extensions`) and enable **Developer mode**.
+2. Click **Load unpacked** and select `apps/extension/dist`.
+3. Sign in to the AI web services you want to use (ChatGPT / Gemini / Claude) in that same browser profile.
+4. Check the left sidebar in Chatbase and confirm **Web Bridge** (`网页桥接`) shows **Connected** (`已连接`).
+   - Expand **Web Bridge** to check the extension version or toggle Temporary Chat mode for new ChatGPT sessions.
+   - After rebuilding extension code (`pnpm --filter @chatbase/extension build`), click Reload in the browser extensions page; content scripts are injected into already open tabs automatically without needing to refresh them.
 
-1. 在 Chrome 116+ 或相应版本的 Edge 打开扩展管理，启用开发者模式，加载已解压的 `apps/extension/dist`。
-2. 在同一浏览器个人资料中登录要使用的网页服务。一次只连接一个浏览器。侧栏的“已连接”表示扩展在线，发送时才检查网页登录状态。
-3. 选择模型发送问题。如果目标对话的输入框已有完全相同的问题，扩展直接点击发送。需要人机验证时，在对应标签页完成验证后重试。
-4. 更新扩展代码后运行 `pnpm --filter @chatbase/extension build` 并在扩展管理页重新加载。展开“网页桥接”可查看扩展版本。扩展使用 `scripting` 权限给更新前已打开的目标标签页补载脚本，无需刷新网页。
+### 3. Import Existing Chats or Create Courses
 
-**复用 ChatGPT 标签页**　扩展连接后，点击顶部或侧栏的“原对话”会切换到已有标签页，并将所在窗口带到前台。发送、同步模型、手动导入与同步原文也会复用已有标签页。优先使用目标对话，找不到时可在空闲页中切换对话。只有同一浏览器个人资料中没有打开 ChatGPT 时才新建标签页。如果现有页面都有草稿、附件、正在生成的回复或需保留的临时对话，扩展会提示先处理。扩展断开时，“原对话”仍以普通链接打开。
+- **Import ChatGPT History**:
+  1. Keep an authenticated ChatGPT tab open, then click **Import ChatGPT Chats** (`导入 ChatGPT 对话`) in the sidebar.
+  2. Chats are grouped by **Pinned**, **Projects**, and **Recent**. Map each ChatGPT project to a local course (defaults to matching a unique same-name course or creating one; you can also choose any existing course or **Unfiled**).
+  3. Import individual chats via the download button, or search and batch-import selected threads/groups. Auto-sync is enabled by default (checks open original chats every 30s and appends new turns) and can be toggled per thread or triggered manually.
+- **Create Courses & Multi-Platform Threads**:
+  1. Use **Course Space / New Course** (`课程空间 / 新建课程`) or the top-left **Chatbase** menu to create courses, chapters, and sections — or start right away with **New Chat** (`新聊天`) in **Unfiled** and drag threads into folders later.
+  2. Pick a platform (**ChatGPT / Gemini / Claude / Dual Side-by-Side**) and model at the bottom-right of the composer to send.
 
-发送后先显示“正在提交到网页”。检测到新增提问、开始生成或新回复后才进入等待回复状态。约 8 秒仍无法确认时会提示检查网页，不自动重发。
+### 4. Link Local Study Material Folders
 
-**发送范围**　选择模型后，问题和必要的上下文会提交至对应网站。“双端并排”会同时发往 ChatGPT 和 Gemini。仅最近一条助手回复的小改动（差异区间最多 180 个 UTF-16 代码单元）可随下次提问同步。历史编辑、上下文开关、采纳并排回复、切换模型或缺少绑定时，新建会话并发送保留的正文与图示摘要。含包装标签的上下文达到 6,000 个代码单元时改用 `context.md`。
+1. Click **Settings** (`设置`) in the bottom-left corner, choose your local **Library Root** directory (e.g., `D:\StudyNotes`), and save.
+2. Click `…` next to a course → **Link Material Folder** (`关联资料文件夹`) (or click the paperclip **Materials** button in the composer → **Link Folder**), pick the course's subfolder (or enter its relative path), and save. Every chapter and section under that course shares this folder.
+3. Click the paperclip **Materials** (`资料`) icon while composing to browse subdirectories, recursively search filenames, or switch to **Uploaded** (`已上传`) for files stored in local SQLite. Checked files are read from disk only at send time and uploaded to the selected platform(s) without copying folder files into the database.
 
-**课程资料**　在主对话输入框左下角查看或更改归属，点击回形针打开资料库。上传的原文件先保存在本机 SQLite，同一课程的对话可复用。未归档对话共享未归档资料库，删除课程后其资料转入未归档。跨课程移动对话时文件保留在原资料库。勾选资料并发送问题后，网页桥接会将选中的原文件上传给所选网站，双端并排会上传给 ChatGPT 和 Gemini。单次最多 5 份，合计不超过 20 MB，具体格式还受目标网站限制。即使问题发送失败，附件也可能已经上传到网站。删除本地资料不会撤回已上传的文件。历史消息保留文件名，切换网站或重建上下文时如需原件，请再次勾选。旁路对话暂不支持附件。
+### 5. Edit, Prune, Side Chat & Local Rewrite
 
-侧栏“网页桥接”可指定新建 ChatGPT 会话时使用临时模式。临时模式下，Side chat 每次使用独立临时会话，重放首次提问时的主线快照和已有旁路记录。后续对主线的修改不会改变该快照，清空旁路或转为独立对话后可重新取样。无法确认临时模式或附件时停止发送。
+- **Direct Editing**: Hover a message and click **Edit** (`编辑 / 修改`) to revise Markdown and LaTeX directly; use **Compare Original** (`对比原文`) or **Restore Original** (`还原原文`) anytime.
+- **Context Pruning**: Click **Exclude from Context** (`移出上下文`) to collapse a message out of future prompts; click **Restore** (`恢复纳入`) whenever you want it back.
+- **Side Chat**: Open **Side chat** from the top-right bar, type `/side your question` in the main composer, or highlight text and choose **Side chat**. Save helpful replies as inline annotations or promote the whole side conversation into a standalone thread.
+- **Local Agent**:
+  - Click **Local Agent** (`本地 Agent`) in the composer for quick contextual Q&A (press `Esc` to return with your main draft intact).
+  - Highlight a passage in any prompt or reply and click **Ask Agent** (`问 Agent`) or **Rewrite** (`改写`). Rewrites display an inline diff preview underneath the message and only commit when you click **Accept** (`接受修改`). If a selection matches multiple places in Markdown, widen the selection or use the message-level **Rewrite** button.
 
-网页适配器在 `apps/extension/src/adapters/`。流式内容取自渲染后的 DOM，公式依赖 TeX 注解。网页结构、语言、账号功能和 iframe 权限会影响识别。自包含 SVG / HTML 在仅允许脚本的沙箱中展示，依赖外部资源的图示可能不完整。
+### 6. Set Up Pi Terminal & MCP (Optional)
 
-### 从 ChatGPT 导入已有对话
+1. Install Pi locally, run `pi` in a terminal, and execute `/login` (for custom installations, set `CHATBASE_PI_CLI` to the absolute path of Pi's `cli.js`).
+2. Press **`Ctrl+J`** in the desktop app to toggle the bottom Pi Terminal (launches PowerShell into native Pi on Windows; type `/quit` to drop back to PowerShell). Use **Quote Current Thread** (`引用当前对话`) or highlight text and click the terminal icon to insert a reference.
+3. Open **Pi MCP** in the sidebar to inspect or update `~/.pi/agent/mcp.json` (auto-registered on startup by default) and review/apply batch organization plans proposed via `propose_thread_organization`.
+4. To let Pi read local study materials via MCP, enable **Allow Pi to read library via MCP** in **Settings** (`设置`), save, and restart any running Pi session.
 
-1. 在扩展管理页重新加载 Chatbase Web Bridge 0.4.6，打开已登录的 ChatGPT 网页。点击 Chatbase 左侧的“导入 ChatGPT 对话”。
-2. 列表包含已打开的对话、网页侧栏已加载的历史和本地已导入且仍关联的对话。找不到时，先在网页打开目标对话或滚动侧栏加载更多，再刷新列表。搜索只筛选当前列表。
-3. 点击行末的下载图标导入单条，或勾选多条后点击“导入所选”。手动导入时，扩展可在同一空闲标签页中依次切换对话。新记录存入“未归档”，可拖入课程小节，点击行末箭头可在本地打开并续聊。
-4. 导入后默认开启自动同步，可逐条关闭。Chatbase 界面和扩展在线时，每 30 秒检查一次已打开的原对话，只向本地追加新问答。勾选已关联记录并点击“同步所选”可手动检查更新或查看失败原因。同步保留本地标题、课程归属和修订。
+### Keyboard Shortcuts
 
-导入范围限于网页当前分支已渲染的完整问答。长对话请先加载完整，等回复生成结束后再导入。检测到分支变化、缺失楼层或本地已切换网页会话时会停止追加。公式、图片和交互图取决于网页能否解析，原始附件不会自动存入课程资料库。
+| Shortcut / Command | Action |
+| --- | --- |
+| `Ctrl / Cmd + B` | Toggle left sidebar |
+| `Ctrl / Cmd + K` | Open & focus global sidebar search |
+| `Ctrl / Cmd + Shift + S` | Toggle right Side chat drawer |
+| `Ctrl / Cmd + J` | Toggle bottom Pi Terminal (Desktop app) |
+| `Esc` | Exit Local Agent and restore main draft |
+| `/side <prompt>` | Start a Side chat turn directly from the main composer |
 
-### 交互图与折叠解析
+---
 
-新回复、历史导入和原文同步共用同一套图文采集逻辑。普通段落、列表和公式以 Markdown 保存。彩色文字、图例、渐变、网格、表格等会同时保存原位置、可搜索正文和按网页计算样式生成的快照。快照保留原页底色，按阅读区域等比缩放，过宽时可横向滚动。原生折叠区和可识别的解析能在本地展开，普通网页链接可打开。
+## Additional Notes
 
-快照不运行原网页的脚本。计算器和依赖服务端的控件保存采集时的显示状态。无法直接读取的跨域嵌入内容或图片会保留可用的标签和周围文字，不会尝试绕过网页权限。单条回复最多保存 256 个快照，超出容量时保留 Markdown。新版会自动修复旧快照的部分显示问题，缺失内容可在最新回复下方点击“同步原文”重新采集。
+### Local Data & Backups
 
-- ChatGPT 主线回复中的原生解析按钮会在原位置展开，公式与正文一起保存、搜索。扩展只尝试打开识别出的解析或提示按钮，读取后恢复原状态。
-- 快照只记录采集时网页显示的控件状态。需要切换滑块、点击选项或查看计算结果时，可从本地顶部或侧栏打开原对话。解析文字和公式仍按原位置保存并可搜索。
-- 绑定过 ChatGPT、Gemini 或 Claude 的对话可通过顶部“原对话”或侧栏对话的三点菜单打开对应网页。绑定多个平台时，按平台分别显示入口。
-- 点击最后一条未修订的 ChatGPT 回复下方的“同步原文”，可补齐截断的正文、图片和解析。扩展在对应标签页等候内容加载，不会重发问题。读取不完整或问题不匹配时会保留本地记录。临时会话、历史楼层与本地修订稿不支持此操作。
+- First launch initializes an empty database at `data/chatbase.db` (override via `CHATBASE_DB`). Stop the server before backing up and copy any adjacent `-wal` and `-shm` files together. The local SQLite database is unencrypted.
+- The UI refreshes via `/ws/ui`; streaming drafts stay in memory until completion, then persist cleanly. If a web session drops mid-reply, inspect the browser tab first to avoid duplicate submissions.
+- Full-text search uses SQLite FTS5 trigram indexing and stays synchronized across edits, restores, and renames.
 
-## pi / MCP
+### Web Bridge, Context Scope & Attachment Limits
 
-后端运行时，点击侧栏 **Pi MCP** 复制当前项目的 stdio 配置，交给支持 MCP 的 pi 接入端。命令为 `node`，参数为 `packages/mcp-server/dist/index.js` 的绝对路径。服务通过 HTTP 调用本地知识库，只注册 `shared/tools.ts` 中的八个工具。它不处理登录，也不注册 prompts。
+- **Tab Reuse & Submission Check**: Connects to one browser at a time. The extension prioritizes reusing the bound ChatGPT tab or an idle tab and prompts you first if open tabs contain drafts, attachments, active replies, or temporary chats. Submissions display a pending confirmation state and warn after ~8 seconds rather than auto-resending. Complete any human verification in the target tab and retry.
+- **Context Transmission Strategy**: Only minor edits to the latest assistant message (diff span ≤ 180 UTF-16 code units) patch in place. Historical edits, context toggles, adopted side-by-side replies, model switches, or unbound threads start a new session with retained text and visual summaries. Contexts reaching 6,000 code units (including wrapper tags) automatically switch to uploading `context.md`.
+- **Temporary Mode & Side Chat Snapshots**: With Temporary Chat enabled under **Web Bridge**, each Side chat uses an isolated temporary session replaying the main-thread snapshot taken at its first turn plus prior side turns; clearing or promoting re-samples the snapshot. Sending aborts if temporary mode or attachments cannot be verified.
+- **Attachment & Folder Limits**: Up to 5 attachments totaling ≤ 20 MB per message (subject to target platform format rules). Dual Side-by-Side uploads selected files to both ChatGPT and Gemini; Side chat does not currently support attachments. Deleting local materials does not retract already uploaded remote files, and switching platforms or reseeding requires re-selecting attachments. Changing the library root deactivates previous course-folder links (restored if switched back); unlinking never deletes files on disk.
+- **Import & Visual Snapshot Boundaries**: Imports cover rendered complete Q&A pairs on the active web branch (including image-only prompts) with a 60-second retry window, stopping on branch changes or missing turns; original attachments are not auto-imported. Visual snapshots preserve background colors, searchable text, and computed styles without executing remote scripts (up to 256 snapshots per reply, falling back to Markdown beyond that). Web adapters live in `apps/extension/src/adapters/`.
 
-## 验证
+### Pi Terminal, Local Agent & MCP Details
 
-前端运行后打开[图文采集对照页](http://localhost:5173/test/capture.html)，可对比原始组件与本地还原结果。页面还会检查 80 个重复色块、嵌套解析、受限图片、可读 iframe、公式和窄屏缩放。测试使用模拟内容，不会请求模型或写入本地对话。
+- **Environment Variables**: Terminal defaults to a `workspace` folder next to the database and stores sessions in `pi-sessions` (override via `CHATBASE_PI_CWD` and `CHATBASE_PI_SESSION_DIR`). Set `CHATBASE_SKIP_AUTO_MCP=1` to disable automatic MCP registration on startup.
+- **Local Agent Isolation**: Runs in an isolated Pi RPC process with no saved Pi session and with tools, MCP, extensions, and project context files disabled. Sends the selected (or latest in-context) main message, up to 2 preceding in-context messages, up to 4 ephemeral follow-up turns, and checked materials. **When using a cloud model, your prompt, context, and selected files are sent to that model provider.**
+- **MCP Tools** (schemas in [shared/tools.ts](shared/tools.ts)):
+  - `propose_thread_organization`: Stages up to 100 thread moves/renames for preview, batch apply, or undo in **Pi MCP**, rolling back atomically on conflicts.
+  - `organize_material`: Moves or renames uploaded course materials while preserving contents (moving a thread across courses does not automatically move its materials).
+  - `list_library_files` / `read_library_file`: Controlled by the read-only switch in **Settings** (independent from Pi Terminal's own shell permissions and manual composer attachments). Supports paginated directory listing, recursive filename search, skipping symlinks/junctions, chunked UTF-8 text reads, per-page PDF text extraction (no OCR), direct reads for PNG/JPEG/WebP/GIF ≤ 4 MB, and chunked `format=bytes` reads. When using a cloud model, retrieved filenames and contents may be sent to that model provider.
 
-`pnpm test` 使用独立的内存数据库、测试 WebSocket 桥接和真实 stdio 客户端，不会向模型网站发送问题。在仓库根目录运行 `pnpm --filter @chatbase/extension exec vite --port 5175` 后，打开[本地发送测试页](http://localhost:5175/test/send.html)可测试编辑器和提交确认。验证真实账号时，可用空白对话检查连续追问、局部修订、切换模型、旁路临时模式和图示钉选。
+---
+
+## Development & Verification
+
+```powershell
+pnpm test
+```
+
+- `pnpm test` runs against an isolated in-memory database, a mock WebSocket bridge, and a real stdio MCP client without contacting external AI websites.
+- With the frontend running, open the [Capture Comparison Test Page](http://localhost:5173/test/capture.html) to verify visual snapshots, math rendering, nested explanations, and narrow-screen scaling using mock fixtures.
+- Run `pnpm --filter @chatbase/extension exec vite --port 5175` and open the [Local Send Test Page](http://localhost:5175/test/send.html) to test editor input and submission confirmation.

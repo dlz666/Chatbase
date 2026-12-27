@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -57,4 +60,47 @@ test('stdio exposes only tools and writes through the HTTP API', async (t) => {
     (await call('search_knowledge_base', { query: 'stdio test' }))[0].messageId,
     messageId
   );
+
+  // Verify newly added thread & course material MCP tools
+  const created = await call('create_thread', { parentId: id, title: 'MCP 新建对话' });
+  assert.ok(created.id);
+  await call('rename_thread', { threadId: created.id, title: 'MCP 重命名对话' });
+  const mat = await call('save_text_material', {
+    courseId: course.id,
+    name: 'notes.md',
+    content: '# 核心公式\n$\\vec{\\mu} = IS\\hat{n}$',
+  });
+  assert.ok(mat.id);
+  const mats = await call('list_materials', { courseId: course.id });
+  assert.equal(mats.length, 1);
+  assert.equal(mats[0].name, 'notes.md');
+  const read = await call('read_material', { id: mat.id });
+  assert.equal(read.isText, true);
+  assert.match(read.content, /核心公式/);
+  const moved = await call('organize_material', { id: mat.id, name: 'revision.md', courseId: null });
+  assert.equal(moved.courseId, null);
+  assert.equal((await call('read_material', { id: mat.id })).content, read.content);
+  const proposal = await call('propose_thread_organization', {
+    changes: [{ threadId, title: '批量归档' }, { threadId: created.id, targetParentId: null }],
+  });
+  assert.equal(proposal.status, 'pending');
+  assert.equal(proposal.changes.length, 2);
+  assert.ok(!listed.tools.some((t) => t.name === 'review_thread_organization'));
+  assert.ok(!listed.tools.some((t) => t.name === 'set_library_settings'));
+  const directory = mkdtempSync(join(tmpdir(), 'chatbase-library-mcp-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(join(directory, 'notes.md'), '本地讲义');
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO6iAAAALRE9AAAAAElFTkSuQmCC';
+  writeFileSync(join(directory, 'figure.png'), Buffer.from(png, 'base64'));
+  const set = (enabled: boolean) => fetch('http://127.0.0.1:' + port + '/api/set_library_settings', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ directory, enabled }),
+  });
+  assert.ok((await set(true)).ok);
+  const files = await call('list_library_files', { query: 'notes' });
+  assert.equal(files.entries[0].path, 'notes.md');
+  assert.equal((await call('read_library_file', { path: files.entries[0].path })).content, '本地讲义');
+  const image = await client.callTool({ name: 'read_library_file', arguments: { path: 'figure.png' } });
+  assert.deepEqual((image.content as unknown[])[1], { type: 'image', data: png, mimeType: 'image/png' });
+  assert.ok((await set(false)).ok);
+  assert.equal((await client.callTool({ name: 'list_library_files', arguments: {} })).isError, true);
 });

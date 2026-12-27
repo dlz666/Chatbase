@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
+  Terminal,
   Columns2,
   Eye,
   EyeOff,
@@ -20,10 +22,12 @@ import {
 import { ProviderGlyph } from './Icons';
 import { MessageBody } from './InlineFigure';
 import { MathMarkdown } from './MathMarkdown';
+import { QuestionContent } from './QuestionContent';
 import { BoundModelSelector, ModelPickerBundle, WebProviderId } from './ModelSelector';
 import { CopyButton, SendButton } from './ui';
 import type { CourseMaterial } from '../../../../shared/bridge';
-import { AgentButton, CoursePicker, MaterialPicker, ModePicker, SelectedMaterials } from './ComposerControls';
+import { AgentButton, CoursePicker, MaterialPicker, ModePicker, SelectedMaterials, currentMaterials } from './ComposerControls';
+import { LocalAgent, type AgentTarget } from './LocalAgent';
 import { VisualWidgetCard } from './VisualWidgets';
 
 interface DualArenaComparison {
@@ -38,7 +42,7 @@ interface DualArenaComparison {
 interface ConversationViewProps {
   courses: CourseNode[];
   materials: CourseMaterial[];
-  onMove: (sectionId: string | null) => Promise<boolean>;
+  onMove: (parentId: string | null) => Promise<boolean>;
   stream?: import('../api').Stream;
   modelPicker: ModelPickerBundle;
   onRecapture: (messageId: string) => Promise<{ staticCards: number } | undefined>;
@@ -55,11 +59,28 @@ interface ConversationViewProps {
   onToggleMessageContext: (messageId: string) => void;
   onSetMessagesContext: (messageIds: string[], includedInContext: boolean) => Promise<unknown>;
   onOpenSideChatWithQuote: (messageId: string | null, selectedText: string, initialPrompt?: string) => Promise<unknown> | undefined;
+  onTerminalQuote?: (messageId: string, selection: string) => void;
+  onSideDraft: (messageId: string | null, selection: string, text: string) => void;
   onSendMessage: (params: { content: string; provider: AIProviderId; model?: string; thinkingLevel?: string; materialIds?: string[] }) => Promise<unknown>;
   onAdoptArenaReply: (params: { prompt: string; chosenContent: string; provider: AIProviderId; model?: string; attachmentNames?: string[] }) => Promise<unknown>;
 }
 
 const ACTION_BTN = 'inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer';
+
+function Notes({ message }: { message: MessageNode }) {
+  if (!message.annotations?.length) return null;
+  return (
+    <details className="max-w-full text-xs text-[var(--text-secondary)]">
+      <summary className="cursor-pointer py-1">批注 · {message.annotations.length}</summary>
+      {message.annotations.map((a) => (
+        <div key={a.id} className="my-2 border-l-2 border-[var(--accent-line)] pl-3 text-sm">
+          <p className="text-xs text-[var(--text-muted)] truncate" title={a.anchorText}>{a.anchorText}</p>
+          <MathMarkdown content={a.note}/>
+        </div>
+      ))}
+    </details>
+  );
+}
 
 function InlineEditBox({
   value,
@@ -128,6 +149,8 @@ export function ConversationView({
   onToggleMessageContext,
   onSetMessagesContext,
   onOpenSideChatWithQuote,
+  onTerminalQuote,
+  onSideDraft,
   onSendMessage,
   onAdoptArenaReply,
 }: ConversationViewProps) {
@@ -138,9 +161,24 @@ export function ConversationView({
     const timer = window.setTimeout(() => setRefreshed(undefined), 4000);
     return () => window.clearTimeout(timer);
   }, [refreshed]);
+  const [agent, setAgent] = useState<AgentTarget | null>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const closeAgent = React.useCallback(() => {
+    setAgent(null);
+    requestAnimationFrame(() => composer.current?.focus());
+  }, []);
+  function openAgent(mode: AgentTarget['mode'], message?: MessageNode, selection?: string) {
+    window.getSelection()?.removeAllRanges();
+    setSelectionMenu(null);
+    setEditingMsgId(null);
+    if (message) setViewingRawIds((prev) => ({ ...prev, [message.id]: false }));
+    setAgent({ message, selection, mode });
+  }
+
   const [composerText, setComposerText] = useState('');
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const selected = materials.filter((file) => selectedIds.includes(file.id));
+  const course = courses.find((c) => c.id === thread.courseId);
+  const [picked, setPicked] = useState<CourseMaterial[]>([]);
+  const selected = currentMaterials(picked, course, materials);
   const isSide = /^\/side(?: |$)/.test(composerText.trim());
   const prevProvider = [...thread.messages].reverse().find((m) => m.role === 'assistant')?.provider;
   const [targetProvider, setTargetProvider] = useState<WebProviderId | 'dual'>(
@@ -156,7 +194,8 @@ export function ConversationView({
   const [sending, setSending] = useState(false);
   const busy = sending || !!stream;
   const canSend = !!composerText.trim() && !busy && !(isSide && selected.length);
-  useEffect(() => { setSelectedIds([]); }, [thread.courseId]);
+  useEffect(() => { setPicked([]); }, [thread.courseId]);
+  useEffect(() => { setPicked((prev) => prev.filter((f) => !f.folderId || f.folderId === course?.folder?.id)); }, [course?.folder?.id]);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -166,10 +205,7 @@ export function ConversationView({
   }, [thread.id]);
 
   useEffect(() => {
-    const clear = () => {
-      const sel = window.getSelection();
-      if (!sel || sel.isCollapsed) setSelectionMenu(null);
-    };
+    const clear = () => setSelectionMenu(null);
     document.addEventListener('mousedown', clear);
     return () => document.removeEventListener('mousedown', clear);
   }, []);
@@ -177,13 +213,13 @@ export function ConversationView({
   useEffect(() => { if (failedDraft) setComposerText(failedDraft); }, [failedDraft]);
   useEffect(() => { if (stream) scrollEndRef.current?.scrollIntoView(); }, [stream]);
 
-  const handleMouseUpInMessage = (messageId: string) => {
+  const handleMouseUpInMessage = (messageId: string, element: HTMLElement) => {
     const sel = window.getSelection();
-    if (!sel || sel.isCollapsed) return;
+    if (!sel || sel.isCollapsed || !element.contains(sel.anchorNode) || !element.contains(sel.focusNode)) return;
     const text = sel.toString().trim();
-    if (text.length < 2 || text.length > 140) return;
+    if (!text || text.length > 16000) return;
     const rect = sel.getRangeAt(0).getBoundingClientRect();
-    setSelectionMenu({ messageId, selectedText: text, x: rect.left + rect.width / 2, y: Math.max(58, rect.top - 10) });
+    setSelectionMenu({ messageId, selectedText: text, x: Math.min(window.innerWidth - 225, Math.max(225, rect.left + rect.width / 2)), y: Math.max(92, rect.top - 10) });
   };
 
   const handleSend = async (e: React.FormEvent) => {
@@ -211,7 +247,7 @@ export function ConversationView({
       });
       if (result) {
         setArenaCompare(result);
-        setSelectedIds([]);
+        setPicked([]);
       } else setComposerText((t) => t || trimmed);
     } else if (
       !(await onSendMessage({
@@ -224,13 +260,14 @@ export function ConversationView({
     ) {
       setComposerText((t) => t || trimmed);
     } else {
-      setSelectedIds([]);
+      setPicked([]);
     }
     setSending(false);
     requestAnimationFrame(() => scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' }));
   };
 
   const startEditing = (msg: MessageNode) => {
+    setAgent(null);
     setEditingMsgId(msg.id);
     setEditDraft(msg.editedContent ?? msg.rawContent);
   };
@@ -240,6 +277,8 @@ export function ConversationView({
     [thread.messages]
   );
 
+  const latest = [...thread.messages].reverse().find((item) => item.includedInContext && !item.fromSideChat);
+  const selectedMessage = thread.messages.find((item) => item.id === selectionMenu?.messageId);
   const timelineEntries = useMemo(() => {
     type Entry = { kind: 'message'; msg: MessageNode } | { kind: 'side-group'; key: string; messages: MessageNode[] };
     const entries: Entry[] = [];
@@ -261,12 +300,23 @@ export function ConversationView({
 
   return (
     <div className="h-full flex flex-col relative bg-[var(--bg-canvas)]">
-      {selectionMenu && (
+      {selectionMenu && selectedMessage && (
         <div
           style={{ left: `${selectionMenu.x}px`, top: `${selectionMenu.y}px` }}
-          onMouseDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
           className="fixed -translate-x-1/2 -translate-y-full z-50 flex items-center gap-1 px-1.5 py-1 rounded-xl bg-[#222225] text-zinc-100 border border-white/15 shadow-2xl text-[12.5px]"
         >
+          <button type="button" className={ACTION_BTN} onClick={() => openAgent('ask', selectedMessage, selectionMenu.selectedText)}>
+            <Bot size={15} className="text-teal-400"/>问 Agent
+          </button>
+          <button type="button" className={ACTION_BTN} onClick={() => openAgent('edit', selectedMessage, selectionMenu.selectedText)}>
+            <Pencil size={13}/>改写
+          </button>
+          {onTerminalQuote && <button type="button" className={ACTION_BTN} title="引用到 Pi 终端" onClick={() => {
+            onTerminalQuote(selectedMessage.id, selectionMenu.selectedText);
+            setSelectionMenu(null);
+            window.getSelection()?.removeAllRanges();
+          }}><Terminal size={14}/></button>}
           <button
             type="button"
             onClick={() => {
@@ -300,7 +350,7 @@ export function ConversationView({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto px-5 sm:px-8 pt-6 pb-2">
+      <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-8 pt-6 pb-2">
         <div className="max-w-[768px] mx-auto space-y-7">
           {timelineEntries.map((entry) => {
             if (entry.kind === 'side-group') {
@@ -419,9 +469,13 @@ export function ConversationView({
                     <>
                       <div className="max-w-[82%] px-4 py-2.5 rounded-3xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] text-[15.5px] leading-[1.65] text-[var(--text-primary)]">
                         {msg.attachmentNames?.length && <div className="text-xs text-[var(--text-secondary)] break-all mb-1">附件 · {msg.attachmentNames.join('、')}</div>}
-                        {effectiveText}
+                        <div onMouseUp={(e) => handleMouseUpInMessage(msg.id, e.currentTarget)}><QuestionContent text={effectiveText} /></div>
                       </div>
+                      <Notes message={msg} />
+                      <div className="w-full" id={'agent-preview-' + msg.id} />
                       <div className="mt-1 px-1 flex items-center gap-2.5 opacity-0 group-hover:opacity-100 transition-opacity text-[12px] text-[var(--text-muted)]">
+                        <button type="button" className={ACTION_BTN} onClick={() => openAgent('edit', msg)}><Bot size={14}/>改写</button>
+                        {isEdited && <button type="button" className={ACTION_BTN} onClick={() => onResetMessageEdit(msg.id)}>还原原文</button>}
                         <button type="button" onClick={() => startEditing(msg)} className="hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer">
                           <Pencil className="w-3 h-3" />修改
                         </button>
@@ -439,7 +493,6 @@ export function ConversationView({
             return (
               <article
                 key={msg.id}
-                onMouseUp={() => handleMouseUpInMessage(msg.id)}
                 className={`group space-y-2.5 ${!msg.includedInContext ? 'opacity-60 pl-3 border-l-2 border-dashed border-[var(--border-strong)]' : ''}`}
               >
                 <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--text-muted)]">
@@ -484,7 +537,11 @@ export function ConversationView({
                   />
                 ) : (
                   <div>
-                    <MessageBody figureSetId={msg.figureSetId} content={effectiveText} annotations={msg.annotations} onSelectAnnotation={(ann) => onOpenSideChatWithQuote(msg.id, ann.anchorText)} />
+                    <div onMouseUp={(e) => { if (!viewingRawIds[msg.id]) handleMouseUpInMessage(msg.id, e.currentTarget); }}>
+                      <MessageBody figureSetId={msg.figureSetId} content={effectiveText} annotations={msg.annotations} onSelectAnnotation={(ann) => onOpenSideChatWithQuote(msg.id, ann.anchorText)} />
+                    </div>
+                    <Notes message={msg} />
+                    <div id={'agent-preview-' + msg.id} />
                     {msg.visualWidget && <VisualWidgetCard widget={msg.visualWidget} isPinned={pinnedWidgetId === msg.visualWidget.id} onTogglePin={() => onTogglePinWidget(msg.visualWidget!.id, msg.id)} />}
                   </div>
                 )}
@@ -493,6 +550,9 @@ export function ConversationView({
                   <div className="pt-1 flex flex-wrap items-center gap-1 opacity-70 group-hover:opacity-100 transition-opacity text-[12.5px] text-[var(--text-muted)]">
                     <button type="button" onClick={() => startEditing(msg)} className={ACTION_BTN}>
                       <Pencil className="w-3.5 h-3.5" />编辑
+                    </button>
+                    <button type="button" onClick={() => openAgent('edit', msg)} className={ACTION_BTN}>
+                      <Bot size={15}/>改写
                     </button>
                     <button type="button" onClick={() => onToggleMessageContext(msg.id)} className={ACTION_BTN}>
                       {msg.includedInContext ? <><EyeOff className="w-3.5 h-3.5" />移出上下文</> : <><Eye className="w-3.5 h-3.5" />恢复上下文</>}
@@ -592,6 +652,11 @@ export function ConversationView({
 
       <div className="shrink-0 pt-2 pb-4 px-5 sm:px-8">
         <div className="max-w-[768px] mx-auto">
+          {agent ? (
+            <LocalAgent key={JSON.stringify([agent.message?.id, agent.mode, agent.selection])} target={agent} files={materials}
+              course={course} initialFiles={selected} threadId={thread.id}
+              onClose={closeAgent} onSideDraft={onSideDraft}/>
+          ) : (
           <form onSubmit={handleSend} className="rounded-3xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] focus-within:border-[var(--border-strong)] shadow-xl transition-colors">
             {thread.syncStrategy !== 'clean' && thread.messages.length > 0 && (
               <div className="px-4 py-1.5 rounded-t-3xl bg-white/[0.025] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[12px] text-[var(--text-muted)]">
@@ -599,15 +664,16 @@ export function ConversationView({
                 <span className="font-mono-code text-[11.5px] opacity-80 shrink-0">{thread.remoteSessionLabel ?? '网页桥接'}</span>
               </div>
             )}
-            <div className="@container p-3">
+            <div className="@container relative p-3">
               <SelectedMaterials
                 files={selected}
-                onRemove={(id) => setSelectedIds((ids) => ids.filter((i) => i !== id))}
+                onRemove={(id) => setPicked(selected.filter((file) => file.id !== id))}
                 recipient={isSide ? null : targetProvider === 'dual' ? 'ChatGPT 和 Gemini' : PROVIDER_META[targetProvider].shortLabel}
                 busy={busy}
               />
               <textarea
                 rows={1}
+                ref={composer}
                 value={composerText}
                 onChange={(e) => setComposerText(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); handleSend(e); } }}
@@ -615,17 +681,17 @@ export function ConversationView({
                 className="w-full max-h-36 resize-none bg-transparent px-2 py-1 text-[15.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
               />
               <div className="pt-2 flex flex-wrap items-center gap-1">
-                <div className="group relative flex items-center gap-0.5" data-dual={targetProvider === 'dual' ? '' : undefined}>
+                <div className="group flex items-center gap-0.5" data-dual={targetProvider === 'dual' ? '' : undefined}>
                   <CoursePicker courses={courses} parentId={thread.parentId} onMove={onMove} />
                   <MaterialPicker
                     key={thread.courseId ?? 'unfiled'}
-                    course={courses.find((c) => c.id === thread.courseId)}
+                    course={course}
                     files={materials}
                     selected={selected}
-                    onSelect={setSelectedIds}
+                    onSelect={setPicked}
                     busy={busy}
                   />
-                  <AgentButton />
+                  <AgentButton onClick={() => openAgent('ask', latest)} />
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-1.5 ml-auto">
                   <ModePicker value={targetProvider} onChange={setTargetProvider} />
@@ -641,7 +707,7 @@ export function ConversationView({
                 </div>
               </div>
             </div>
-          </form>
+          </form>)}
         </div>
       </div>
     </div>

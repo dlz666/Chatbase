@@ -6,6 +6,14 @@ CREATE TABLE IF NOT EXISTS course_materials (
   id TEXT PRIMARY KEY, course_id TEXT REFERENCES courses ON DELETE SET NULL,
   name TEXT NOT NULL, mime TEXT NOT NULL, content BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS library_settings (
+  id INTEGER PRIMARY KEY CHECK (id=1), directory TEXT NOT NULL,
+  enabled INTEGER NOT NULL CHECK (enabled IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS course_folders (
+  course_id TEXT PRIMARY KEY REFERENCES courses ON DELETE CASCADE,
+  id TEXT NOT NULL UNIQUE, library_root TEXT NOT NULL, path TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS chapters (
   id TEXT PRIMARY KEY, course_id TEXT NOT NULL REFERENCES courses ON DELETE CASCADE,
   code TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, sort_order INTEGER NOT NULL
@@ -27,6 +35,10 @@ CREATE TABLE IF NOT EXISTS threads (
 CREATE TABLE IF NOT EXISTS chatgpt_history (
   remote_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL UNIQUE REFERENCES threads ON DELETE CASCADE,
   turn_keys TEXT NOT NULL, auto_sync INTEGER NOT NULL DEFAULT 1
+);
+-- A null destination is an explicit choice to keep this project's imports unfiled.
+CREATE TABLE IF NOT EXISTS chatgpt_project_courses (
+  project_id TEXT PRIMARY KEY, course_id TEXT REFERENCES courses ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES threads ON DELETE CASCADE,
@@ -90,3 +102,7 @@ CREATE TRIGGER IF NOT EXISTS section_move AFTER UPDATE OF chapter_id ON sections
   UPDATE threads SET course_id=(SELECT course_id FROM chapters WHERE id=new.chapter_id)
     WHERE section_id=new.id;
 END;
+
+CREATE TABLE IF NOT EXISTS thread_organization (
+  id TEXT PRIMARY KEY, changes_json TEXT NOT NULL, applied INTEGER NOT NULL DEFAULT 0
+);

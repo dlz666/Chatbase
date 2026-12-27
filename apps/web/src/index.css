@@ -153,3 +153,16 @@ html:not(.dark) :is(.study-prose, .inline-figure) img[src^="data:image/svg+xml"]
 .study-annotation-anchor:hover {
   background-color: var(--accent-soft);
 }
+
+/* Native frameless desktop window drag regions (ChatGPT / Codex Desktop chrome) */
+.app-drag {
+  -webkit-app-region: drag;
+}
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Leave room for the answer and edit controls when the terminal is docked. */
+main:has(form[aria-label="本地 Agent 输入框"]) section[data-docked] {
+  max-height: max(126px, calc(100% - 500px));
+}

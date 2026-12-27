@@ -26,6 +26,8 @@ import { PROVIDER_META } from '../types/study';
 import type { ChapterNode, ConversationThread, CourseNode, SectionNode, TimeBucket } from '../types/study';
 import { ResizeHandle } from './ui';
 import { HistoryDialog } from './HistoryDialog';
+import { SettingsDialog } from './SettingsDialog';
+import { CourseFolderDialog } from './CourseFolder';
 import { groupKey, PINNED, sortThreads, useThreadDrag } from './useThreadDrag';
 
 export type ContextMenuTarget =
@@ -44,12 +46,15 @@ export interface SidebarActions {
   moveNode: (kind: 'chapter' | 'section' | 'thread', id: string, targetParentId: string | null) => Promise<boolean>;
   renameThread: (thread: ConversationThread) => void;
   openOriginal: (threadId: string, link: NonNullable<ConversationThread['originals']>[number]) => void;
+  openPiPanel: () => void;
   openMcpModal: () => void;
   collapse: () => void;
 }
 
 interface SidebarProps {
   bridgeVersion: string | null;
+  piMcpReady?: boolean;
+  pendingPlans?: number;
   width: number;
   onStartResize: (e: React.MouseEvent) => void;
   onResetWidth: () => void;
@@ -73,6 +78,8 @@ export const Sidebar = React.memo(function Sidebar({
   onResetWidth,
   courses,
   bridgeVersion,
+  piMcpReady,
+  pendingPlans,
   activeCourseId,
   threads,
   activeSectionId,
@@ -86,6 +93,8 @@ export const Sidebar = React.memo(function Sidebar({
   const [appMenuOpen, setAppMenuOpen] = useState(false);
   const [bridgeInfoOpen, setBridgeInfoOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [folderCourse, setFolderCourse] = useState<CourseNode | null>(null);
   const [collapsedCourses, setCollapsedCourses] = useState<Record<string, boolean>>({});
   const [collapsedChapters, setCollapsedChapters] = useState<Record<string, boolean>>({});
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({});
@@ -99,6 +108,12 @@ export const Sidebar = React.memo(function Sidebar({
       setExpandedSections((prev) => ({ ...prev, [parentId]: true }));
     return moved;
   });
+
+  useEffect(() => {
+    const onFocusSearch = () => setSearchOpen(true);
+    window.addEventListener('chatbase:focus-search', onFocusSearch);
+    return () => window.removeEventListener('chatbase:focus-search', onFocusSearch);
+  }, []);
 
   useEffect(() => {
     if (!floatingMenu) return setMoveSubmenuOpen(false);
@@ -277,9 +292,12 @@ export const Sidebar = React.memo(function Sidebar({
           <button
             type="button"
             aria-expanded={expanded}
-            onClick={() => q
-              ? setSearchCollapsed(section.id, expanded)
-              : setExpandedSections((p) => ({ ...p, [section.id]: !p[section.id] }))}
+            onClick={() => {
+              const nextExpanded = selected ? !expanded : true;
+              if (q) setSearchCollapsed(section.id, !nextExpanded);
+              else setExpandedSections((p) => ({ ...p, [section.id]: nextExpanded }));
+              actions.selectSection(course.id, section.id);
+            }}
             className="flex-1 min-w-0 flex items-center gap-2.5 pl-4 py-[9px] text-left cursor-pointer"
           >
             {expanded ? (
@@ -315,10 +333,9 @@ export const Sidebar = React.memo(function Sidebar({
     const t = floatingMenu?.target;
     if (!t) return null;
     if (t.kind === 'section') {
-      const { course, chapter, section } = t;
+      const { chapter, section } = t;
       return {
         primary: [
-          { icon: <Layers className="w-4 h-4 text-[var(--text-secondary)]" />, label: '打开小节页', run: () => actions.selectSection(course.id, section.id) },
           { icon: <Pin className="w-4 h-4 text-[var(--text-secondary)]" />, label: section.pinned ? '取消置顶小节' : '置顶小节', run: () => actions.pin('section', section.id) },
           { icon: <Settings className="w-4 h-4 text-[var(--text-secondary)]" />, label: '编辑小节', run: () => actions.editFolder('section', chapter.id, section) },
         ],
@@ -349,6 +366,7 @@ export const Sidebar = React.memo(function Sidebar({
         primary: [
           { icon: <Plus className="w-4 h-4 text-[var(--text-secondary)]" />, label: '新建章节', run: () => actions.editFolder('chapter', course.id, undefined, `第${course.chapters.length + 1}章`) },
           { icon: <Settings className="w-4 h-4 text-[var(--text-secondary)]" />, label: '编辑课程', run: () => actions.editFolder('course', undefined, course) },
+          { icon: <FolderOpen size={16} className="text-[var(--text-secondary)]" />, label: course.folder ? '管理资料文件夹' : '关联资料文件夹', run: () => setFolderCourse(course) },
           { icon: <Layers className="w-4 h-4 text-[var(--text-secondary)]" />, label: '新建课程', run: () => actions.editFolder('course') },
         ],
         del: { label: '删除课程', run: () => actions.deleteNode('course', course.id) },
@@ -382,18 +400,18 @@ export const Sidebar = React.memo(function Sidebar({
     <aside style={{ width: `${width}px` }} className="relative shrink-0 h-full bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)] flex flex-col select-none">
       <ResizeHandle edge="right" onMouseDown={onStartResize} onDoubleClick={onResetWidth} />
 
-      <div className="pt-3 pb-2 px-3 flex items-center justify-between shrink-0 relative">
+      <div className="h-12 px-3 flex items-center justify-between shrink-0 relative app-drag">
         <button
           type="button"
           onClick={() => setAppMenuOpen((v) => !v)}
-          className="px-2.5 py-1 -ml-1 rounded-[10px] bg-white/[0.04] hover:bg-[var(--bg-sidebar-hover)] flex items-center gap-1.5 text-[16.5px] font-semibold tracking-tight text-[var(--text-primary)] transition-colors cursor-pointer"
+          className="app-no-drag px-2.5 py-1 -ml-1 rounded-[10px] bg-white/[0.04] hover:bg-[var(--bg-sidebar-hover)] flex items-center gap-1.5 text-[16.5px] font-semibold tracking-tight text-[var(--text-primary)] transition-colors cursor-pointer"
         >
           <span>Chatbase</span>
           <ChevronDown className="w-4 h-4 text-[var(--text-muted)] stroke-[1.8]" />
         </button>
 
         {appMenuOpen && (
-          <div className="absolute left-3 top-12 w-48 z-40 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-2xl p-1.5 text-[13.5px]">
+          <div className="app-no-drag absolute left-3 top-12 w-48 z-40 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-2xl p-1.5 text-[13.5px]">
             <button type="button" onClick={() => { setAppMenuOpen(false); actions.editFolder('course'); }} className="w-full px-2.5 py-1.5 rounded-lg text-left text-[var(--text-sidebar)] hover:bg-[var(--bg-sidebar-hover)] cursor-pointer">
               新建课程...
             </button>
@@ -403,7 +421,7 @@ export const Sidebar = React.memo(function Sidebar({
           </div>
         )}
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 app-no-drag">
           <button
             type="button"
             onClick={() => setTimelineMode((v) => !v)}
@@ -471,7 +489,8 @@ export const Sidebar = React.memo(function Sidebar({
           <Download className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)] shrink-0" />
           <span>导入 ChatGPT 对话</span>
         </button>
-        {historyOpen && <HistoryDialog onClose={() => setHistoryOpen(false)} onOpen={actions.selectThread} />}
+        {historyOpen && <HistoryDialog courses={courses} unfiled={unfiledThreads}
+          onClose={() => setHistoryOpen(false)} onOpen={actions.selectThread} />}
         <div className="relative">
           <button type="button" onClick={() => setBridgeInfoOpen((v) => !v)} className={`${ROW_BTN} justify-between`}>
             <span className="flex items-center gap-3">
@@ -502,9 +521,23 @@ export const Sidebar = React.memo(function Sidebar({
             </div>
           )}
         </div>
-        <button type="button" onClick={actions.openMcpModal} className={ROW_BTN}>
-          <Terminal className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)] shrink-0" />
-          <span>Pi MCP</span>
+        {window.chatbaseDesktop?.terminal && <button type="button" onClick={actions.openPiPanel} className={`${ROW_BTN} justify-between`}>
+          <span className="flex items-center gap-3">
+            <Terminal className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)] shrink-0" />
+            <span>Pi 终端</span>
+          </span>
+          <span className="text-[12px] text-[var(--text-muted)]">
+            Ctrl + J
+          </span>
+        </button>}
+        <button type="button" onClick={actions.openMcpModal} className={`${ROW_BTN} justify-between`}>
+          <span className="flex items-center gap-3">
+            <SlidersHorizontal className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)] shrink-0" />
+            <span>Pi MCP</span>
+          </span>
+          <span className="text-[12px] text-[var(--text-muted)]">
+            {pendingPlans ? <span className="text-[var(--accent-line)]">{pendingPlans} 份整理待确认</span> : piMcpReady ? '已注册' : '配置'}
+          </span>
         </button>
       </div>
 
@@ -665,6 +698,16 @@ export const Sidebar = React.memo(function Sidebar({
           </>
         )}
       </div>
+
+      <div className="shrink-0 p-2 border-t border-[var(--border-subtle)]">
+        <button type="button" onClick={() => setSettingsOpen(true)} className={ROW_BTN}>
+          <Settings className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)]" />
+          <span>设置</span>
+        </button>
+      </div>
+      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)}
+        mcpReady={piMcpReady} openMcp={actions.openMcpModal} />}
+      {folderCourse && <CourseFolderDialog course={folderCourse} onClose={() => setFolderCourse(null)} />}
 
       {drag.source && (timelineMode || q) && (
         <div className="absolute left-full top-14 z-40 w-64 max-h-[80vh] overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2 shadow-xl text-[13px]">

@@ -78,7 +78,7 @@ function renderInlineFormatting(
           nodes.push(
             <strong
               key={`b-${idx}-${tIdx}`}
-              onClick={(e) => { e.stopPropagation(); onSelectAnnotation(ann); }}
+              onClick={(e) => { e.stopPropagation(); if (window.getSelection()?.isCollapsed && e.detail < 2) onSelectAnnotation(ann); }}
               className="font-semibold text-[var(--text-primary)] study-annotation-anchor inline-flex items-center gap-1"
               title={ann.note}
             >
@@ -109,7 +109,7 @@ function renderInlineFormatting(
           nodes.push(
             <span
               key={`ann-${idx}-${tIdx}-${ann.id}`}
-              onClick={(e) => { e.stopPropagation(); onSelectAnnotation(ann); }}
+              onClick={(e) => { e.stopPropagation(); if (window.getSelection()?.isCollapsed && e.detail < 2) onSelectAnnotation(ann); }}
               className="study-annotation-anchor text-[var(--text-primary)]"
               title={`批注：${ann.note}（点击在 Side chat 中查看）`}
             >

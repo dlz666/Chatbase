@@ -1,0 +1,49 @@
+{
+  "appId": "com.chatbase.desktop",
+  "productName": "Chatbase",
+  "directories": {
+    "output": "release"
+  },
+  "npmRebuild": false,
+  "files": [
+    "dist/**/*",
+    "assets/**/*",
+    "package.json"
+  ],
+  "extraResources": [
+    { "from": "resources/node-pty", "to": "node-pty" },
+    {
+      "from": "resources/web",
+      "to": "web"
+    },
+    {
+      "from": "resources/mcp",
+      "to": "mcp"
+    },
+    {
+      "from": "resources/server",
+      "to": "server"
+    }
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "dir",
+        "arch": ["x64"]
+      },
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "assets/icon.ico",
+    "artifactName": "${productName}-Setup-${version}.${ext}"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Chatbase"
+  }
+}

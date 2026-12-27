@@ -1,17 +1,27 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Check, Download, LoaderCircle, RefreshCw, Search, X } from 'lucide-react';
-import type { HistoryItem } from '../../../../shared/bridge';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUpRight, Check, ChevronDown, Clock3, Download, Folder, FolderOpen, Link2, LoaderCircle, Pin, RefreshCw, Search, X } from 'lucide-react';
+import { historyGroups, projectPlan, toggleHistoryIds, type Course } from '../historyGroups';
+import type { HistoryCatalog, HistoryItem } from '../../../../shared/bridge';
 import { api } from '../api';
 
-type Result = { id: string; added: number; created: boolean; autoSync: boolean };
+type Catalog = HistoryCatalog & { projectCourses: Record<string, string | null> };
+type Result = { id: string; courseId: string | null; filed: boolean; added: number; created: boolean; autoSync: boolean };
 type Status = { error?: string; text?: string };
+type Props = { courses: Course[]; unfiled: { id: string }[]; onClose: () => void; onOpen: (id: string) => void };
+type Plan = ReturnType<typeof projectPlan>;
 const iconButton = 'p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40';
 const message = (e: unknown) => e instanceof Error ? e.message : '读取失败，请重试';
 
-export function HistoryDialog({ onClose, onOpen }: { onClose: () => void; onOpen: (id: string) => void }) {
+export function HistoryDialog({ courses, unfiled, onClose, onOpen }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const stopped = useRef(false);
   const [items, setItems] = useState<HistoryItem[]>([]);
+  const [projects, setProjects] = useState<HistoryCatalog['projects']>([]);
+  const [saved, setSaved] = useState(new Map<string, string | null>());
+  const [choices, setChoices] = useState(new Map<string, string | null | undefined>());
+  const [fileUnfiled, setFileUnfiled] = useState(false);
+  const [incomplete, setIncomplete] = useState(false);
+  const [folded, setFolded] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const [status, setStatus] = useState<Record<string, Status>>({});
@@ -25,9 +35,16 @@ export function HistoryDialog({ onClose, onOpen }: { onClose: () => void; onOpen
     setLoading(true);
     setError('');
     try {
-      const list = await api<HistoryItem[]>('chatgpt_history');
+      const data = await api<Catalog | HistoryItem[]>('chatgpt_history', { grouped: true });
+      if (!Array.isArray(data) && data.projects.length && !data.projectCourses)
+        throw Error('本地服务尚不支持项目归档，请退出旧版 Chatbase 后重新打开新版。');
+      const list = Array.isArray(data) ? data : data.items;
+      setSaved(new Map(Array.isArray(data) ? [] : Object.entries(data.projectCourses ?? {})));
+      setProjects(Array.isArray(data) ? [] : data.projects);
+      setIncomplete(Array.isArray(data) || !!data.incomplete);
       setItems(list);
-      setSelected([]);
+      const available = new Set(list.map((item) => item.remoteId));
+      setSelected((prev) => prev.filter((id) => available.has(id)));
       setStatus({});
     } catch (e) {
       setError(message(e));
@@ -48,9 +65,33 @@ export function HistoryDialog({ onClose, onOpen }: { onClose: () => void; onOpen
     };
   }, [refresh]);
 
-  const visible = items.filter((item) => item.title.toLowerCase().includes(query.trim().toLowerCase()));
-  const all = visible.length > 0 && visible.every((item) => selected.includes(item.remoteId));
-  const syncOnly = selected.every((id) => items.find((i) => i.remoteId === id)?.threadId);
+  const { groups, ids: visible } = useMemo(() => historyGroups({ items, projects }, query), [items, projects, query]);
+  const plans = useMemo(() => new Map(projects.map((p) => [p.id,
+    projectPlan(p, courses, choices.has(p.id) ? choices.get(p.id) : saved.get(p.id)),
+  ])), [projects, courses, choices, saved]);
+  const courseOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { title } of courses) counts.set(title, (counts.get(title) ?? 0) + 1);
+    return courses.map(({ id, title, subtitle }) => (
+      <option key={id} value={'course:' + id}>
+        {title}{counts.get(title)! > 1 ? ` · ${subtitle ? subtitle + ' ' : ''}${id.slice(0, 6)}` : ''}
+      </option>
+    ));
+  }, [courses]);
+  const unfiledIds = new Set(unfiled.map((t) => t.id));
+  const itemsById = new Map(items.map((item) => [item.remoteId, item]));
+  const planFor = (item: HistoryItem) => item.projectId ? plans.get(item.projectId) : undefined;
+  const canFile = (item: HistoryItem) => {
+    const plan = planFor(item);
+    return !!item.threadId && unfiledIds.has(item.threadId) && !!plan && plan.courseId !== null;
+  };
+  const choose = (projectId: string, courseId?: string | null) =>
+    setChoices((prev) => new Map(prev).set(projectId, courseId));
+  const checkedIds = new Set(selected);
+  const movable = items.filter((item) => checkedIds.has(item.remoteId) && canFile(item)).length;
+  const all = visible.length > 0 && visible.every((id) => checkedIds.has(id));
+  const syncOnly = items.every((item) => !checkedIds.has(item.remoteId) || !!item.threadId);
+  const toggle = (ids: string[]) => setSelected((prev) => toggleHistoryIds(prev, ids));
   function update(remoteId: string, changes: Partial<HistoryItem>) {
     setItems((prev) => prev.map((i) => i.remoteId === remoteId ? { ...i, ...changes } : i));
   }
@@ -66,28 +107,113 @@ export function HistoryDialog({ onClose, onOpen }: { onClose: () => void; onOpen
       setSaving('');
     }
   }
-  async function start(ids: string[]) {
+  async function start(ids: string[], includeUnfiled = false) {
     setError('');
+    const batchCourses = new Map<string, string | null>();
+    const jobs = ids.map((remoteId) => {
+      const item = itemsById.get(remoteId)!;
+      const move = includeUnfiled && canFile(item);
+      const plan = !item.threadId || move ? planFor(item) : undefined;
+      return { remoteId, plan, move };
+    });
+    const missing = jobs.find(({ plan }) => plan?.courseId === '')?.plan;
+    if (missing) {
+      setQuery('');
+      setError(`请先为「${missing.title}」选择课程。`);
+      return;
+    }
     if (ids.length > 1) setQuery('');
-    for (const remoteId of ids) {
+    for (const { remoteId, plan, move } of jobs) {
       if (stopped.current) break;
       setRunning(remoteId);
       setStatus((p) => ({ ...p, [remoteId]: {} }));
       try {
-        const result = await api<Result>('import_chatgpt', { remoteId });
+        const project = plan && {
+          id: plan.id, title: plan.title,
+          courseId: batchCourses.has(plan.id) ? batchCourses.get(plan.id) : plan.courseId,
+        };
+        const result = await api<Result>('import_chatgpt', { remoteId, project, fileUnfiled: move });
+        if (project && (result.created || result.filed)) {
+          batchCourses.set(project.id, result.courseId);
+          choose(project.id, result.courseId);
+        }
         update(remoteId, { threadId: result.id, autoSync: result.autoSync });
-        const text = result.created ? '已导入' : result.added ? `新增 ${result.added} 轮` : '已同步';
+        const text = result.created ? '已导入' : result.filed ? '已归档' : result.added ? `新增 ${result.added} 轮` : '已同步';
         setStatus((p) => ({ ...p, [remoteId]: { text } }));
         setSelected((p) => p.filter((id) => id !== remoteId));
       } catch (e) {
         setStatus((p) => ({ ...p, [remoteId]: { error: message(e) } }));
       }
     }
+    if (includeUnfiled) setFileUnfiled(false);
     setRunning('');
+  }
+  function coursePicker(plan: Plan, eligible: boolean) {
+    const { id, title, courseId, canCreate } = plan;
+    const value = courseId === undefined ? 'new' : courseId === null ? 'unfiled' : courseId ? 'course:' + courseId : '';
+    return (
+      <div className="relative w-[39%] max-w-52 shrink-0">
+        <select aria-label={`${title} 的目标课程`} disabled={busy || !eligible} value={value}
+          title={courseId === undefined ? `新建课程「${title}」` : courses.find((c) => c.id === courseId)?.title}
+          onChange={(event) => {
+            const next = event.currentTarget.value;
+            choose(id, next === 'new' ? undefined : next === 'unfiled' ? null : next.slice('course:'.length));
+            setError('');
+          }}
+          className="w-full appearance-none truncate rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] py-1.5 pl-2.5 pr-6 text-xs cursor-pointer focus-visible:outline-[var(--accent-line)] disabled:opacity-60">
+          {!value && <option value="" disabled>请选择课程</option>}
+          {canCreate && <option value="new">＋ 新建同名课程</option>}
+          {courses.length > 0 && <optgroup label="已有课程">{courseOptions}</optgroup>}
+          <option value="unfiled">未归档</option>
+        </select>
+        <ChevronDown size={13} className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
+      </div>
+    );
+  }
+  function renderItem(item: HistoryItem, inPinned: boolean) {
+    const { remoteId, title, threadId } = item;
+    const state = status[remoteId];
+    const checked = checkedIds.has(remoteId);
+    const plan = inPinned ? planFor(item) : undefined;
+    return (
+      <div key={remoteId} className="ml-5 rounded-xl hover:bg-[var(--bg-hover)]">
+        <div className="flex items-center gap-2 px-2">
+          <label className="flex min-w-0 flex-1 items-center gap-3 py-2.5 cursor-pointer">
+            <input type="checkbox" aria-label={title} className="accent-[var(--text-primary)]" disabled={busy} checked={checked}
+              onChange={() => toggle([remoteId])} />
+            <span className="truncate" title={title}>{title}</span>
+            {plan && <span className="truncate max-w-[35%] text-xs text-[var(--text-muted)]" title={plan.title}>{plan.title}</span>}
+          </label>
+          {running === remoteId ? (
+            <span role="status" className="flex items-center gap-1 text-xs text-[var(--text-muted)]">
+              <LoaderCircle size={15} className="animate-spin" />正在读取对话…
+            </span>
+          ) :
+            <span className="text-xs text-[var(--text-muted)] flex items-center gap-1">
+              {state?.text && <Check size={13} />}{state?.text ?? (threadId ? unfiledIds.has(threadId) ? '未归档' : '已关联' : item.open ? '已打开' : '')}
+            </span>}
+          {item.autoSync !== undefined && (
+            <button type="button" role="switch" aria-checked={item.autoSync} disabled={busy} onClick={() => toggleAuto(item)}
+              title={item.autoSync ? '关闭自动同步' : '开启自动同步'} aria-label={`自动同步 ${title}`}
+              className="w-7 rounded-full p-0.5 bg-[var(--border-strong)] aria-checked:bg-[var(--text-primary)] cursor-pointer">
+              <span className={`block size-3 rounded-full bg-[var(--bg-elevated)] ${item.autoSync ? 'translate-x-3' : ''}`} />
+            </button>
+          )}
+          {threadId ? (
+            <button type="button" disabled={busy} className={iconButton} title="打开本地对话"
+              onClick={() => { onOpen(threadId); onClose(); }}><ArrowUpRight size={15} /></button>
+          ) : (
+            <button type="button" disabled={busy} className={iconButton} title="导入此对话"
+              aria-label={`导入 ${title}`} onClick={() => start([remoteId])}><Download size={15} /></button>
+          )}
+        </div>
+        {state?.error && <div role="alert" className="text-xs pl-8 pb-2 text-red-400 break-words">{state.error}</div>}
+      </div>
+    );
   }
   return (
     <dialog ref={dialog} onCancel={onClose} aria-label="导入 ChatGPT 对话"
-      className="m-auto w-[min(520px,94vw)] rounded-2xl bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xl border border-[var(--border-strong)] backdrop:bg-black/55">
+      className="m-auto w-[min(568px,94vw)] rounded-2xl bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xl border border-[var(--border-strong)] backdrop:bg-black/55">
       <div className="flex flex-col max-h-[85dvh] text-[13px]">
         <header className="px-5 pt-4 pb-3 flex items-center gap-1">
           <h2 className="flex-1 text-[15px] font-semibold">导入 ChatGPT 对话</h2>
@@ -98,60 +224,74 @@ export function HistoryDialog({ onClose, onOpen }: { onClose: () => void; onOpen
         </header>
         <label className="mx-5 flex items-center gap-2 px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] focus-within:border-[var(--border-strong)]">
           <Search size={15} className="text-[var(--text-muted)]" />
-          <input autoFocus placeholder="搜索对话标题" className="flex-1 min-w-0 outline-none" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input autoFocus placeholder="搜索项目或对话标题" className="flex-1 min-w-0 outline-none" value={query} onChange={(e) => setQuery(e.target.value)} />
         </label>
         {error && <div role="alert" className="mx-5 mt-3 text-red-400 break-words">{error}</div>}
-        <div className="overflow-y-auto overscroll-contain my-2 px-3 min-h-20 max-h-[48dvh]">
-          {!visible.length && !error && <p className="py-8 text-center text-[var(--text-secondary)]">
-            {loading ? '正在读取对话…' : query ? '没有匹配的对话' : '请在浏览器中打开 ChatGPT 对话，再刷新列表'}
+        <div className="overflow-y-auto overscroll-contain my-2 px-3 min-h-20 max-h-[55dvh]">
+          {!groups.length && !error && <p className="py-8 text-center text-[var(--text-secondary)]">
+            {loading ? '正在读取置顶、项目和最近对话…' : query ? '没有匹配的对话' : '请在浏览器中打开 ChatGPT 对话，再刷新列表'}
           </p>}
-          {visible.map((item) => {
-            const { remoteId, title, threadId } = item;
-            const state = status[remoteId];
-            const checked = selected.includes(remoteId);
+          {groups.map((group, index) => {
+            const plan = group.projectId ? plans.get(group.projectId) : undefined;
+            const ids = group.items.map((i) => i.remoteId);
+            const count = ids.filter((id) => checkedIds.has(id)).length;
+            const matches = !!query.trim();
+            const failed = ids.filter((id) => status[id]?.error).length;
+            const expanded = matches || ids.includes(running) || !(folded[group.key] ?? (group.kind === 'project' || group.kind === 'local'));
+            const Icon = group.kind === 'project' ? (expanded ? FolderOpen : Folder) :
+              group.kind === 'pinned' ? Pin : group.kind === 'recent' ? Clock3 : Link2;
             return (
-              <div key={remoteId} className="rounded-xl hover:bg-[var(--bg-hover)]">
-                <div className="flex items-center gap-2 px-2">
-                  <label className="flex min-w-0 flex-1 items-center gap-3 py-3 cursor-pointer">
-                    <input type="checkbox" className="accent-[var(--text-primary)]" disabled={busy} checked={checked}
-                      onChange={() => setSelected(checked ? selected.filter((id) => id !== remoteId) : [...selected, remoteId])} />
-                    <span className="truncate" title={title}>{title}</span>
-                  </label>
-                  {running === remoteId ? <LoaderCircle size={15} className="animate-spin" /> :
-                    <span className="text-xs text-[var(--text-muted)] flex items-center gap-1">
-                      {state?.text && <Check size={13} />}{state?.text ?? (threadId ? '已关联' : item.open ? '已打开' : '')}
-                    </span>}
-                  {item.autoSync !== undefined && (
-                    <button type="button" role="switch" aria-checked={item.autoSync} disabled={busy} onClick={() => toggleAuto(item)}
-                      title={item.autoSync ? '关闭自动同步' : '开启自动同步'} aria-label={`自动同步 ${title}`}
-                      className="w-7 rounded-full p-0.5 bg-[var(--border-strong)] aria-checked:bg-[var(--text-primary)] cursor-pointer">
-                      <span className={`block size-3 rounded-full bg-[var(--bg-elevated)] ${item.autoSync ? 'translate-x-3' : ''}`} />
-                    </button>
-                  )}
-                  {threadId ? (
-                    <button type="button" disabled={busy} className={iconButton} title="打开本地对话"
-                      onClick={() => { onOpen(threadId); onClose(); }}><ArrowUpRight size={15} /></button>
-                  ) : (
-                    <button type="button" disabled={busy} className={iconButton} title="导入此对话"
-                      aria-label={`导入 ${title}`} onClick={() => start([remoteId])}><Download size={15} /></button>
-                  )}
+              <section key={group.key} aria-label={group.title}>
+                {group.kind === 'project' && groups[index - 1]?.kind !== 'project' && (
+                  <h3 className="flex justify-between px-2 pt-3 pb-1.5 text-xs font-medium text-[var(--text-secondary)]">
+                    <span>网页项目</span><span className="w-[39%] max-w-52 pl-1">导入到本地课程</span>
+                  </h3>
+                )}
+                <div className="flex items-center rounded-xl hover:bg-[var(--bg-hover)] px-2 gap-2">
+                  <input type="checkbox" className="accent-[var(--text-primary)] cursor-pointer disabled:opacity-40"
+                    aria-label={'选择整组 ' + group.title} disabled={busy || !ids.length}
+                    checked={!!ids.length && count === ids.length}
+                    ref={(node) => { if (node) node.indeterminate = count > 0 && count < ids.length; }}
+                    onChange={() => toggle(ids)} />
+                  <button type="button" className="flex min-w-0 flex-1 items-center gap-2 py-2.5 pl-1 text-left cursor-pointer disabled:cursor-default"
+                    aria-expanded={expanded} disabled={matches || ids.includes(running)}
+                    onClick={() => setFolded((old) => ({ ...old, [group.key]: expanded }))}>
+                    <Icon size={15} className="shrink-0 text-[var(--text-secondary)]" />
+                    <span className="truncate font-medium" title={group.title}>{group.title}</span>
+                    <span className="flex-1" />
+                    {failed > 0 && <span className="text-xs text-red-400">{failed} 条失败</span>}
+                    <span className={count ? 'text-xs text-[var(--accent-line)]' : 'text-xs text-[var(--text-muted)]'}>
+                      {ids.length ? (count ? count + ' / ' : '') + ids.length : group.empty ? '暂无对话' : '未加载'}
+                    </span>
+                    <ChevronDown size={14} className={'shrink-0 text-[var(--text-muted)] ' + (expanded ? '' : '-rotate-90')} />
+                  </button>
+                  {plan && ids.length > 0 && coursePicker(plan, group.items.some((i) => !i.threadId || unfiledIds.has(i.threadId)))}
                 </div>
-                {state?.error && <div role="alert" className="text-xs pl-8 pb-2 text-red-400 break-words">{state.error}</div>}
-              </div>
+                {expanded && (!ids.length
+                  ? <p className="py-2 pl-14 text-xs text-[var(--text-muted)]">
+                      {group.empty ? '这个项目中还没有对话。' : '请在 ChatGPT 网页展开该项目后刷新列表。'}
+                    </p>
+                  : group.items.map((item) => renderItem(item, group.kind === 'pinned')))}
+              </section>
             );
           })}
         </div>
         <footer className="border-t border-[var(--border-subtle)] p-4 space-y-3">
-          <p className="text-xs text-[var(--text-secondary)]">新对话存入未归档。原网页打开时自动同步，可逐条关闭。</p>
+          <p className="text-xs text-[var(--text-secondary)]">
+            {loading && groups.length ? '正在读取网页分组…' : incomplete ? '部分分组可能未加载，请在 ChatGPT 展开项目后刷新。'
+              : '项目对话按所选课程导入，无项目的对话存入未归档。已归档对话保留原位置。'}
+          </p>
+          {movable > 0 && <label className="flex items-center gap-2 cursor-pointer text-xs">
+            <input type="checkbox" checked={fileUnfiled} disabled={busy} className="accent-[var(--text-primary)]"
+              onChange={(event) => setFileUnfiled(event.currentTarget.checked)} />
+            将已选的 {movable} 条未归档对话也移入对应课程
+          </label>}
           <div className="flex items-center gap-3">
-            <button type="button" className={iconButton} disabled={busy || !visible.length} onClick={() => {
-              const ids = visible.map((i) => i.remoteId);
-              setSelected(all ? selected.filter((id) => !ids.includes(id)) : [...new Set([...selected, ...ids])]);
-            }}>{all ? '取消全选' : '全选'}</button>
+            <button type="button" className={iconButton} disabled={busy || !visible.length} onClick={() => toggle(visible)}>{all ? '取消全选' : '全选'}</button>
             <span className="flex-1 text-[var(--text-secondary)]" role="status">{selected.length > 0 && `已选 ${selected.length} 条`}</span>
-            <button type="button" onClick={() => start(selected)} disabled={busy || !selected.length}
+            <button type="button" onClick={() => start(selected, fileUnfiled)} disabled={busy || !selected.length}
               className="px-4 py-2 rounded-xl font-medium bg-[var(--text-primary)] text-[var(--bg-canvas)] disabled:opacity-40 cursor-pointer">
-              {running ? '处理中…' : selected.length && syncOnly ? '同步所选' : '导入所选'}
+              {running ? '处理中…' : selected.length && syncOnly ? fileUnfiled && movable ? '同步并归档' : '同步所选' : '导入所选'}
             </button>
           </div>
         </footer>
