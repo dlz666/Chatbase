@@ -149,7 +149,7 @@ function Disclosure({ label, children }: { label: string; children: React.ReactN
   );
 }
 
-const HEADING_SIZES = ['', 'text-[20px] leading-7 font-semibold', 'text-[18px] leading-6 font-semibold', 'text-[16px] font-semibold'];
+const HEADING_SIZES = ['', 'text-[1.25em] leading-snug font-semibold', 'text-[1.125em] leading-snug font-semibold', 'text-[1em] font-semibold'];
 
 export const MathMarkdown = React.memo(function MathMarkdown({
   content,
@@ -170,7 +170,7 @@ export const MathMarkdown = React.memo(function MathMarkdown({
   const inline = (s: string) => renderInlineFormatting(s, annotations, onSelectAnnotation);
 
   return (
-    <div className="study-prose text-base leading-[1.625] text-[var(--text-primary)]">
+    <div className="study-prose text-[length:var(--chat-font)] leading-[1.625] text-[var(--text-primary)]">
       {blocks.map((block, bIdx) => {
         const trimmed = block.trim();
         if (!trimmed) return null;

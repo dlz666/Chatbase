@@ -1,3 +1,4 @@
+import { usePreferences } from '../preferences';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BookmarkPlus, Bot, Check, ChevronDown, CornerDownLeft, MessageSquarePlus, Pencil, Plus, RotateCcw, Square, X } from 'lucide-react';
@@ -50,6 +51,7 @@ export function LocalAgent({ threadId, target, files, initialFiles, course, onCl
   const input = useRef<HTMLTextAreaElement>(null);
   const preview = useRef<HTMLDivElement>(null);
   const request = useRef<AbortController | null>(null);
+  const { isSendKey } = usePreferences();
   const [mode, setMode] = useState(target.mode);
   const [draft, setDraft] = useState('');
   const [turns, setTurns] = useState<AgentTurn[]>([]);
@@ -95,7 +97,7 @@ export function LocalAgent({ threadId, target, files, initialFiles, course, onCl
   useEffect(() => {
     const escape = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented &&
-          !(e.target instanceof Element && e.target.closest('.xterm, select, [aria-expanded="true"]'))) onClose();
+          !(e.target instanceof Element && e.target.closest('dialog, .xterm, select, [aria-expanded="true"]'))) onClose();
     };
     window.addEventListener('keydown', escape);
     return () => { window.removeEventListener('keydown', escape); request.current?.abort(); };
@@ -228,9 +230,9 @@ export function LocalAgent({ threadId, target, files, initialFiles, course, onCl
           {busy ? '重新生成中…' : '查看原文处的修改建议 ↑'}
         </button> : (
           <textarea autoFocus ref={input} rows={1} maxLength={12000} value={draft} readOnly={busy} onChange={(e) => { setDraft(e.target.value); setQueued(false); }}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }}
+            onKeyDown={(e) => { if (isSendKey(e)) { e.preventDefault(); void send(); } }}
             placeholder={busy ? '正在处理…' : edit ? '希望怎么改？例如，补全推导步骤' : answer ? '继续追问…' : '临时提问，不写入主对话…'}
-            className="w-full field-sizing-content max-h-28 resize-none bg-transparent px-2 py-1 text-[15px] placeholder:text-[var(--text-muted)] focus:outline-none"/>
+            className="w-full field-sizing-content max-h-28 resize-none bg-transparent px-2 py-1 text-[length:var(--chat-font)] placeholder:text-[var(--text-muted)] focus:outline-none"/>
         )}
         <div className="flex flex-wrap items-center gap-1 text-[12px] text-[var(--text-secondary)]">
           <MaterialPicker files={files} selected={attached} course={course} onSelect={setSelected} busy={locked || !!change}/>

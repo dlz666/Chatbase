@@ -1,3 +1,4 @@
+import { usePreferences } from '../preferences';
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Maximize2, Minimize2, Terminal, RotateCcw, MessageSquarePlus } from 'lucide-react';
 import { Terminal as XTerm } from '@xterm/xterm';
@@ -15,6 +16,8 @@ export default function PiTerminal({ open, dark, context, pending, onHide, onMcp
   onHide: () => void;
   onMcp: () => void;
 }) {
+  const { prefs } = usePreferences();
+  const fitRef = useRef<FitAddon | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const terminal = useRef<XTerm | null>(null);
   const [height, setHeight] = useState(() => Number(localStorage.getItem('terminalHeight')) || 326);
@@ -29,16 +32,17 @@ export default function PiTerminal({ open, dark, context, pending, onHide, onMcp
     const target = host.current;
     const term = new XTerm({
       fontFamily: '"Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace',
-      fontSize: 14, lineHeight: 1.15, cursorBlink: true, scrollback: 10000, allowProposedApi: false,
+      fontSize: prefs.terminalFont, lineHeight: 1.15, cursorBlink: true, scrollback: 10000, allowProposedApi: false,
     });
     terminal.current = term;
     const fit = new FitAddon();
+    fitRef.current = fit;
     term.loadAddon(fit);
     term.open(target);
     term.attachCustomKeyEventHandler((e) => {
       if (!e.ctrlKey && !e.metaKey) return true;
       const key = e.key.toLowerCase();
-      if (key === 'j' && !e.shiftKey) return false;
+      if ((key === 'j' || key === ',') && !e.shiftKey) return false;
       const copy = key === 'c' && term.hasSelection();
       if (!copy && key !== 'v') return true;
       if (e.type === 'keydown') {
@@ -66,7 +70,7 @@ export default function PiTerminal({ open, dark, context, pending, onHide, onMcp
       }).catch((e) => { if (!disposed) setError(String(e)); });
     });
     observer.observe(target);
-    return () => { disposed = true; unsubscribe(); observer.disconnect(); term.dispose(); terminal.current = null; };
+    return () => { disposed = true; unsubscribe(); observer.disconnect(); term.dispose(); terminal.current = null; fitRef.current = null; };
   }, [attempt]);
 
   useEffect(() => {
@@ -75,6 +79,12 @@ export default function PiTerminal({ open, dark, context, pending, onHide, onMcp
       ? { background: '#0f0f10', foreground: '#ececec', cursor: '#2dd4bf' }
       : { background: '#ffffff', foreground: '#202024', cursor: '#0f766e', selectionBackground: '#b2dfdb' };
   }, [dark, attempt]);
+
+  useEffect(() => {
+    if (!terminal.current) return;
+    terminal.current.options.fontSize = prefs.terminalFont;
+    if (open && host.current?.clientWidth) fitRef.current?.fit();
+  }, [prefs.terminalFont, open]);
 
   function paste(text: string) {
     // Never inject line breaks, terminal control sequences or an implicit Enter into a shell.

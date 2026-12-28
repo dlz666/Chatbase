@@ -1,10 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ExternalLink, Layers, MessageSquarePlus, Moon, PanelLeft, Plus, Sun, Terminal } from 'lucide-react';
+import { ChevronDown, ExternalLink, Layers, MessageSquarePlus, PanelLeft, Plus, Settings, Terminal } from 'lucide-react';
 import { PROVIDER_META } from './types/study';
-import { api, useKnowledgeBase } from './api';
+import { useKnowledgeBase } from './api';
 import { ConversationView } from './components/ConversationView';
 import { HierarchyDialog, HierarchyModalConfig } from './components/HierarchyDialog';
-import { McpModal } from './components/McpModal';
+import { usePreferences } from './preferences';
+import { SettingsDialog } from './components/SettingsDialog';
+import { CourseFolderDialog } from './components/CourseFolder';
+import { useActionMenu } from './components/ActionMenu';
+import { menuNode, nodeMenu, type ShowNodeMenu } from './components/nodeMenu';
 import { useModelPicker, WebProviderId } from './components/ModelSelector';
 import { RightDrawer, RightDrawerTab, SideChatContextQuote } from './components/RightDrawer';
 import { SectionHubView } from './components/SectionHubView';
@@ -65,8 +69,10 @@ function usePanelWidth(storageKey: string, defaultWidth: number, min: number, ma
 
 export function App() {
   const isWinDesktop = window.chatbaseDesktop?.platform === 'win32';
-  const [darkMode, setDarkMode] = useState(true);
+  const { darkMode, prefs, settings, openSettings } = usePreferences();
+  const actionMenu = useActionMenu();
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [searchRequest, setSearchRequest] = useState(0);
   const leftPanel = usePanelWidth('chatbase-sidebar-width', 280, 216, 480, 'left');
   const rightPanel = usePanelWidth('chatbase-right-drawer-width', 440, 320, 880, 'right');
   const modelPicker = useModelPicker();
@@ -88,15 +94,12 @@ export function App() {
   const [sideChatQuote, setSideChatQuote] = useState<SideChatContextQuote | null>(null);
   const [pinnedWidgetId, setPinnedWidgetId] = useState<string | null>(null);
   const [rightTab, setRightTab] = useState<RightDrawerTab>('sidechat');
-  const [mcpModalOpen, setMcpModalOpen] = useState(false);
+  const [folderCourseId, setFolderCourseId] = useState<string | null>(null);
+  const folderCourse = courses.find((course) => course.id === folderCourseId);
   const [hierarchyModal, setHierarchyModal] = useState<HierarchyModalConfig | null>(null);
   const [failedDraft, setFailedDraft] = useState<{ id: string; text: string } | null>(null);
 
   const activeThread = useMemo(() => threads.find((t) => t.id === activeThreadId) ?? null, [threads, activeThreadId]);
-
-  useEffect(() => {
-    window.chatbaseDesktop?.setTheme(darkMode ? 'dark' : 'light');
-  }, [darkMode]);
 
   const restored = useRef(false);
   useEffect(() => {
@@ -152,10 +155,13 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
+      if (!(e.ctrlKey || e.metaKey) || document.querySelector('dialog[open]') || hierarchyModal) return;
       const key = e.key.toLowerCase();
-      if (e.target instanceof HTMLElement && e.target.closest('.xterm') && key !== 'j') return;
-      if (key === 'b' && !e.shiftKey) {
+      if (e.target instanceof HTMLElement && e.target.closest('.xterm') && key !== 'j' && key !== ',') return;
+      if (key === ',' && !e.shiftKey) {
+        e.preventDefault();
+        openSettings('general');
+      } else if (key === 'b' && !e.shiftKey) {
         e.preventDefault();
         if (compact) setShowOverlay((v) => !v);
         else setSidebarOpen((v) => !v);
@@ -166,7 +172,7 @@ export function App() {
         e.preventDefault();
         if (compact) setShowOverlay(true);
         else setSidebarOpen(true);
-        window.dispatchEvent(new CustomEvent('chatbase:focus-search'));
+        setSearchRequest((n) => n + 1);
       } else if (key === 's' && e.shiftKey) {
         e.preventDefault();
         setSideChatOpen((v) => {
@@ -178,7 +184,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [compact]);
+  }, [compact, hierarchyModal, openSettings]);
 
   const selectSection = useCallback((courseId: string, sectionId: string) => {
     setActiveCourseId(courseId);
@@ -215,7 +221,7 @@ export function App() {
     setPinnedWidgetId(null);
   };
 
-  const temporary = () => localStorage.getItem('chatbase-temporary') === 'true';
+  const temporary = prefs.temporary;
   const threadId = activeThreadId;
 
   const sidebarActions = useMemo<SidebarActions>(
@@ -274,8 +280,7 @@ export function App() {
           window.open(url, '_blank', 'noopener,noreferrer');
         }
       },
-      openPiPanel: () => setTerminalState('open'),
-      openMcpModal: () => setMcpModalOpen(true),
+      manageFolder: (course) => setFolderCourseId(course.id),
       collapse: () => {
         if (compact) setShowOverlay(false);
         else setSidebarOpen(false);
@@ -285,14 +290,14 @@ export function App() {
   );
 
   type Question = { content: string; provider: AIProviderId; model?: string; thinkingLevel?: string; materialIds?: string[]; quote?: SideChatContextQuote | null };
-  const sendMain = (params: Question) => run('send', { threadId, ...params, temporary: temporary() });
-  const sendSide = (params: Question) => run('send', { threadId, ...params, side: true, temporary: temporary() });
+  const sendMain = (params: Question) => run('send', { threadId, ...params, temporary });
+  const sendSide = (params: Question) => run('send', { threadId, ...params, side: true, temporary });
 
   const createSectionThread = async ({ sectionId, provider, model, thinkingLevel, prompt }: { sectionId: string; provider: WebProviderId; model?: string; thinkingLevel?: string; prompt: string }) => {
     const res = await run('create_thread', { sectionId, title: prompt.slice(0, 26) });
     if (!res) return;
     openNew(res.id);
-    if (!(await run('send', { threadId: res.id, provider, model, thinkingLevel, content: prompt, temporary: temporary() }))) {
+    if (!(await run('send', { threadId: res.id, provider, model, thinkingLevel, content: prompt, temporary }))) {
       setFailedDraft({ id: res.id, text: prompt });
     }
   };
@@ -315,7 +320,11 @@ export function App() {
 
   const terminalContext = activeThread && viewMode === 'thread'
     ? JSON.stringify({ threadId: activeThread.id, title: activeThread.title }) : undefined;
-  const piMcpReady = !!(mcpStatus?.registered && mcpStatus.upToDate && mcpStatus.enabled);
+  const openNodeMenu: ShowNodeMenu = (event, target) => {
+    setSiblingDropdownOpen(false);
+    const { id } = menuNode(target);
+    actionMenu.show(event, nodeMenu(target, courses, sidebarActions), target.kind + ':' + id);
+  };
 
   if (!loaded) {
     return (
@@ -338,7 +347,10 @@ export function App() {
         {compact && <button aria-label="收起侧边栏" className="fixed inset-0 bg-black/35" onClick={() => setShowOverlay(false)} />}
         <Sidebar
           bridgeVersion={bridgeVersion}
-          piMcpReady={piMcpReady}
+          searchRequest={searchRequest}
+          onSearchFocused={() => setSearchRequest(0)}
+          openMenu={openNodeMenu}
+          menuId={actionMenu.activeId}
           pendingPlans={plans?.filter((plan) => !plan.applied).length}
           width={leftPanel.width}
           onStartResize={leftPanel.startResize}
@@ -369,6 +381,7 @@ export function App() {
               <div className="flex items-center gap-1.5 flex-1 min-w-0 text-[14px]">
                 <button
                   type="button"
+                  onContextMenu={(e) => openNodeMenu(e, { kind: 'section', ...activeLocation })}
                   onClick={() => selectSection(activeLocation.course.id, activeLocation.section.id)}
                   className="app-no-drag text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors truncate max-w-[45%] min-w-0 cursor-pointer"
                   title="查看本小节下的全部对话"
@@ -379,6 +392,7 @@ export function App() {
                 <div className="relative min-w-0 flex-1">
                   <button
                     type="button"
+                    onContextMenu={(e) => openNodeMenu(e, { kind: 'thread', thread: activeThread })}
                     onClick={() => setSiblingDropdownOpen((v) => !v)}
                     className="app-no-drag px-2 py-1 rounded-lg hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)] max-w-full min-w-0 overflow-hidden cursor-pointer"
                   >
@@ -400,6 +414,7 @@ export function App() {
                         <button
                           key={st.id}
                           type="button"
+                          onContextMenu={(e) => openNodeMenu(e, { kind: 'thread', thread: st })}
                           onClick={() => selectThread(st.id)}
                           className={`w-full px-2.5 py-2 rounded-lg text-left text-[13.5px] truncate cursor-pointer ${
                             st.id === activeThread.id ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium' : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
@@ -418,11 +433,15 @@ export function App() {
                 </div>
               </div>
             ) : viewMode === 'section' && activeLocation ? (
-              <div className="text-[14px] text-[var(--text-secondary)] font-medium truncate">
+              <div className="app-no-drag text-[14px] text-[var(--text-secondary)] font-medium truncate"
+                onContextMenu={(e) => openNodeMenu(e, { kind: 'section', ...activeLocation })}>
                 {activeLocation.chapter.code} · {activeLocation.section.code} {activeLocation.section.title}
               </div>
             ) : (
-              <span className="text-[14px] font-medium truncate">{activeThread?.title ?? 'Chatbase'}</span>
+              <span className="app-no-drag text-[14px] font-medium truncate"
+                onContextMenu={(e) => activeThread && openNodeMenu(e, { kind: 'thread', thread: activeThread })}>
+                {activeThread?.title ?? 'Chatbase'}
+              </span>
             )}
           </div>
 
@@ -461,6 +480,14 @@ export function App() {
 
             {window.chatbaseDesktop?.terminal && (
               <button type="button" onClick={toggleTerminal} aria-pressed={piOpen}
+                onContextMenu={(e) => actionMenu.show(e, [
+                  { icon: Terminal, label: piOpen ? '收起 Pi 终端' : '打开 Pi 终端', run: toggleTerminal },
+                  ...(terminalContext ? [{ icon: MessageSquarePlus, label: '引用当前对话', run: () => {
+                    setTerminalQuote({ text: terminalContext });
+                    setTerminalState('open');
+                  }}] : []),
+                  { icon: Settings, label: 'Pi 与 MCP 设置', divider: true, run: () => openSettings('pi') },
+                ])}
                 className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] aria-pressed:bg-[var(--bg-active)] cursor-pointer"
                 title="切换 Pi 终端 (Ctrl+J)">
                 <Terminal size={15} />Pi
@@ -481,18 +508,6 @@ export function App() {
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => {
-                const next = !darkMode;
-                setDarkMode(next);
-                document.documentElement.classList.toggle('dark', next);
-              }}
-              className="p-2 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-              title={darkMode ? '切换浅色外观' : '切换深色外观'}
-            >
-              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
           </div>
         </header>
 
@@ -505,6 +520,7 @@ export function App() {
               threads={threads.filter((t) => t.sectionId === activeLocation.section.id)}
               modelPicker={modelPicker}
               onSelectThread={selectThread}
+              openMenu={openNodeMenu}
               onCreateThreadWithMessage={createSectionThread}
             />
           ) : activeThread ? (
@@ -518,7 +534,7 @@ export function App() {
               failedDraft={failedDraft?.id === threadId && !activeThread.messages.length ? failedDraft.text : undefined}
               modelPicker={modelPicker}
               onRecapture={(messageId) => run('recapture', { threadId, messageId })}
-              onCompare={(content, models) => run('compare', { threadId, content, temporary: temporary(), ...models })}
+              onCompare={(content, models) => run('compare', { threadId, content, temporary, ...models })}
               pinnedWidgetId={pinnedWidgetId}
               onTogglePinWidget={(wId) => {
                 if (pinnedWidgetId === wId) setPinnedWidgetId(null);
@@ -553,7 +569,7 @@ export function App() {
         {terminalState !== 'closed' && (
           <React.Suspense fallback={null}>
             <PiTerminal open={piOpen} dark={darkMode} context={terminalContext} pending={terminalQuote}
-              onHide={toggleTerminal} onMcp={() => setMcpModalOpen(true)} />
+              onHide={toggleTerminal} onMcp={() => openSettings('pi')} />
           </React.Suspense>
         )}
       </main>
@@ -583,13 +599,15 @@ export function App() {
       />
 
       <HierarchyDialog config={hierarchyModal} onClose={() => setHierarchyModal(null)} />
-      <McpModal
-        open={mcpModalOpen}
-        onClose={() => setMcpModalOpen(false)}
+      {actionMenu.menu}
+      {folderCourse && <CourseFolderDialog course={folderCourse} onClose={() => setFolderCourseId(null)} />}
+      {settings && <SettingsDialog
+        page={settings}
+        bridgeVersion={bridgeVersion}
+        resetPanels={() => { leftPanel.resetWidth(); rightPanel.resetWidth(); }}
         mcpStatus={mcpStatus ?? undefined}
         plans={plans}
-        review={(id, operation) => run('review_thread_organization', { id, operation })}
-      />
+      />}
     </div>
   );
 }

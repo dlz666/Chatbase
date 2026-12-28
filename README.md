@@ -3,6 +3,7 @@
   <h1>Chatbase</h1>
   <p>A local-first, multi-platform AI conversation knowledge base — consolidate web chats into local storage, organize study materials by course, edit & prune context freely, and work alongside a local Agent.</p>
   <p><strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a></p>
+  <p><a href="https://github.com/dlz666/Chatbase/releases/latest">Download for Windows x64 and get the browser extension</a></p>
 </div>
 
 ![Chatbase Workspace Overview: 3-level course hierarchy, multi-platform threads, and LaTeX rendering](docs/images/overview.png)
@@ -42,7 +43,7 @@
 
 - **In-Place Local Agent**: Click **Local Agent** (`本地 Agent`) in the composer or highlight any text and choose **Ask Agent** (`问 Agent`) / **Rewrite** (`改写`) to invoke an isolated, tool-free Pi RPC process. Save answers as inline annotations, preview and append to the message body, or send to Side chat; rewrites render a character-level diff preview directly beneath the target message before you accept. Supports attached text files, text-extractable PDFs (up to 60,000 chars total), and images, with independent model and thinking-level controls.
 - **Built-In Pi Terminal (`Ctrl+J`)**: Toggle a native Pi terminal inside the desktop app with one-click current-thread or text-selection quoting, drag-to-resize height, maximize mode, and persistent sessions while collapsed.
-- **Pi MCP Knowledge Base & Study Library Access**: Automatically registers Chatbase in `~/.pi/agent/mcp.json` so Pi can search and organize your courses and threads. Batch renames/moves via `propose_thread_organization` appear in **Pi MCP** for preview, batch apply, or atomic rollback on conflict. Enable read-only library access in **Settings** (`设置`) to let Pi browse and read your local notes directory on demand.
+- **Pi MCP Knowledge Base & Study Library Access**: Automatically registers Chatbase in `~/.pi/agent/mcp.json` so Pi can search and organize your courses and threads. Batch renames/moves via `propose_thread_organization` appear in **Pi MCP** for preview, batch apply, or atomic rollback on conflict. Enable read-only library access in **Settings → Library** (`设置 → 资料库`) to let Pi browse and read your local notes directory on demand.
 
 ![Local Agent Selection Rewrite Diff Preview and Independent Model/Materials Bar](docs/images/local-agent.png)
 
@@ -50,7 +51,11 @@
 
 ## How to Use
 
-### Prerequisites
+### Windows x64 quick start
+
+Download the `Chatbase-Setup-*.exe` installer and `Chatbase-Web-Bridge-*.zip` from [GitHub Releases](https://github.com/dlz666/Chatbase/releases/latest). Run the installer, extract the ZIP into a folder you plan to keep, then go to step 2 to connect the extension. The installer includes the local server. Pi is optional.
+
+### Prerequisites for building from source
 
 - **Node.js 24** and **pnpm 10**
 - **Chrome 116+** or an equivalent version of **Edge** (for the Web Bridge extension)
@@ -82,10 +87,9 @@ Choose how to run Chatbase:
 ### 2. Install & Connect the Browser Bridge Extension
 
 1. Open Chrome or Edge Extensions (`chrome://extensions` / `edge://extensions`) and enable **Developer mode**.
-2. Click **Load unpacked** and select `apps/extension/dist`.
+2. Click **Load unpacked** and select the extracted folder containing `manifest.json` (or `apps/extension/dist` for a source build).
 3. Sign in to the AI web services you want to use (ChatGPT / Gemini / Claude) in that same browser profile.
-4. Check the left sidebar in Chatbase and confirm **Web Bridge** (`网页桥接`) shows **Connected** (`已连接`).
-   - Expand **Web Bridge** to check the extension version or toggle Temporary Chat mode for new ChatGPT sessions.
+4. Look for **Bridge connected** (`桥接已连接`) in the bottom-left corner. Click the status or go to **Settings → Web Bridge** to check the extension version or toggle Temporary Chat for new ChatGPT sessions.
    - After rebuilding extension code (`pnpm --filter @chatbase/extension build`), click Reload in the browser extensions page; content scripts are injected into already open tabs automatically without needing to refresh them.
 
 ### 3. Import Existing Chats or Create Courses
@@ -100,7 +104,7 @@ Choose how to run Chatbase:
 
 ### 4. Link Local Study Material Folders
 
-1. Click **Settings** (`设置`) in the bottom-left corner, choose your local **Library Root** directory (e.g., `D:\StudyNotes`), and save.
+1. Go to **Settings → Library** (`设置 → 资料库`), choose your local **Library Root** directory (e.g., `D:\StudyNotes`), and save.
 2. Click `…` next to a course → **Link Material Folder** (`关联资料文件夹`) (or click the paperclip **Materials** button in the composer → **Link Folder**), pick the course's subfolder (or enter its relative path), and save. Every chapter and section under that course shares this folder.
 3. Click the paperclip **Materials** (`资料`) icon while composing to browse subdirectories, recursively search filenames, or switch to **Uploaded** (`已上传`) for files stored in local SQLite. Checked files are read from disk only at send time and uploaded to the selected platform(s) without copying folder files into the database.
 
@@ -117,13 +121,20 @@ Choose how to run Chatbase:
 
 1. Install Pi locally, run `pi` in a terminal, and execute `/login` (for custom installations, set `CHATBASE_PI_CLI` to the absolute path of Pi's `cli.js`).
 2. Press **`Ctrl+J`** in the desktop app to toggle the bottom Pi Terminal (launches PowerShell into native Pi on Windows; type `/quit` to drop back to PowerShell). Use **Quote Current Thread** (`引用当前对话`) or highlight text and click the terminal icon to insert a reference.
-3. Open **Pi MCP** in the sidebar to inspect or update `~/.pi/agent/mcp.json` (auto-registered on startup by default) and review/apply batch organization plans proposed via `propose_thread_organization`.
+3. Open **Settings → Pi & MCP** to inspect or update `~/.pi/agent/mcp.json` (auto-registered on startup by default) and review/apply batch organization plans proposed via `propose_thread_organization`.
 4. To let Pi read local study materials via MCP, enable **Allow Pi to read library via MCP** in **Settings** (`设置`), save, and restart any running Pi session.
+
+### Settings and context menus
+
+Open **Settings** in the bottom-left corner or press `Ctrl+,` to search across categories. **General** controls the theme (light, dark or system), chat font size, reading width and panel width reset. **Chat** controls the default platform for new chats, the send shortcut and automatic scrolling. Preferences save locally as you change them. Use **Save** to apply changes to the library directory and Pi read access.
+
+Right-click a course, chapter, section or conversation to access its **…** menu. You can create chats in a specific folder, move conversations, edit titles and manage linked folders. Right-click **Materials** for folder and upload actions or **Pi** to reference the current chat or open MCP settings.
 
 ### Keyboard Shortcuts
 
 | Shortcut / Command | Action |
 | --- | --- |
+| `Ctrl / Cmd + ,` | Open settings |
 | `Ctrl / Cmd + B` | Toggle left sidebar |
 | `Ctrl / Cmd + K` | Open & focus global sidebar search |
 | `Ctrl / Cmd + Shift + S` | Toggle right Side chat drawer |

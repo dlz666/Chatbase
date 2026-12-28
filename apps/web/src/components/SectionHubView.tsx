@@ -1,3 +1,5 @@
+import type { ShowNodeMenu } from './nodeMenu';
+import { usePreferences } from '../preferences';
 import React, { useState } from 'react';
 import { Folder, Layers, MessageSquare } from 'lucide-react';
 import { ChapterNode, ConversationThread, CourseNode, PROVIDER_META, SectionNode } from '../types/study';
@@ -13,6 +15,7 @@ interface SectionHubViewProps {
   section: SectionNode;
   threads: ConversationThread[];
   modelPicker: ModelPickerBundle;
+  openMenu: ShowNodeMenu;
   onSelectThread: (threadId: string) => void;
   onCreateThreadWithMessage: (params: { sectionId: string; provider: WebProviderId; model?: string; thinkingLevel?: string; prompt: string }) => void;
 }
@@ -24,9 +27,12 @@ export function SectionHubView({
   threads,
   modelPicker,
   onSelectThread,
+  openMenu,
   onCreateThreadWithMessage,
 }: SectionHubViewProps) {
-  const [provider, setProvider] = useState<WebProviderId>('chatgpt-web');
+  const { prefs, isSendKey } = usePreferences();
+  const [chosenProvider, setProvider] = useState<WebProviderId>();
+  const provider = chosenProvider ?? prefs.defaultProvider;
   const [prompt, setPrompt] = useState('');
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -44,7 +50,7 @@ export function SectionHubView({
 
   return (
     <div className="h-full overflow-y-auto px-6 py-12">
-      <div className="max-w-[720px] mx-auto space-y-8">
+      <div className="max-w-[var(--chat-width)] mx-auto space-y-8">
         <div className="space-y-2.5">
           <div className="text-[13px] text-[var(--text-muted)]">{course.title} / {chapter.code} {chapter.title}</div>
           <div className="flex items-center gap-3">
@@ -59,9 +65,9 @@ export function SectionHubView({
             rows={2}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSubmit(e); } }}
+            onKeyDown={(e) => { if (isSendKey(e)) { e.preventDefault(); handleSubmit(e); } }}
             placeholder={`在「${section.code} ${section.title}」下新建对话...`}
-            className="w-full resize-none bg-transparent text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none px-1.5 py-1"
+            className="w-full resize-none bg-transparent text-[length:var(--chat-font)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none px-1.5 py-1"
           />
           <div className="pt-2 px-1 flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex items-center gap-1">
@@ -91,6 +97,7 @@ export function SectionHubView({
                   <button
                     key={th.id}
                     type="button"
+                    onContextMenu={(e) => openMenu(e, { kind: 'thread', thread: th })}
                     onClick={() => onSelectThread(th.id)}
                     className="w-full px-4 py-3.5 text-left hover:bg-[var(--bg-hover)] transition-colors flex items-center justify-between gap-4 cursor-pointer"
                   >

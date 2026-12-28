@@ -3,11 +3,9 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
-  ExternalLink,
   Folder,
   FolderOpen,
   Layers,
-  List,
   ListFilter,
   MoreHorizontal,
   Pin,
@@ -16,18 +14,14 @@ import {
   Settings,
   SlidersHorizontal,
   SquarePen,
-  Terminal,
-  Trash2,
-  Wifi,
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import { PROVIDER_META } from '../types/study';
 import type { ChapterNode, ConversationThread, CourseNode, SectionNode, TimeBucket } from '../types/study';
 import { ResizeHandle } from './ui';
 import { HistoryDialog } from './HistoryDialog';
-import { SettingsDialog } from './SettingsDialog';
-import { CourseFolderDialog } from './CourseFolder';
+import { usePreferences } from '../preferences';
+import type { ShowNodeMenu } from './nodeMenu';
 import { groupKey, PINNED, sortThreads, useThreadDrag } from './useThreadDrag';
 
 export type ContextMenuTarget =
@@ -46,14 +40,16 @@ export interface SidebarActions {
   moveNode: (kind: 'chapter' | 'section' | 'thread', id: string, targetParentId: string | null) => Promise<boolean>;
   renameThread: (thread: ConversationThread) => void;
   openOriginal: (threadId: string, link: NonNullable<ConversationThread['originals']>[number]) => void;
-  openPiPanel: () => void;
-  openMcpModal: () => void;
+  manageFolder: (course: CourseNode) => void;
   collapse: () => void;
 }
 
 interface SidebarProps {
   bridgeVersion: string | null;
-  piMcpReady?: boolean;
+  searchRequest: number;
+  onSearchFocused: () => void;
+  openMenu: ShowNodeMenu;
+  menuId?: string;
   pendingPlans?: number;
   width: number;
   onStartResize: (e: React.MouseEvent) => void;
@@ -70,7 +66,6 @@ interface SidebarProps {
 const TIME_BUCKETS: TimeBucket[] = ['今天', '昨天', '本周早些时候'];
 const ROW_BTN = 'w-full px-3 py-[7px] rounded-[10px] hover:bg-[var(--bg-sidebar-hover)] flex items-center gap-3 text-[14px] text-[var(--text-sidebar)] transition-colors cursor-pointer';
 const CIRCLE_BTN = 'w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-white/[0.1] transition-colors cursor-pointer';
-const MENU_ITEM = 'w-full px-3 py-2 rounded-[10px] hover:bg-[var(--bg-active)] flex items-center gap-2.5 text-left transition-colors cursor-pointer';
 
 export const Sidebar = React.memo(function Sidebar({
   width,
@@ -78,7 +73,10 @@ export const Sidebar = React.memo(function Sidebar({
   onResetWidth,
   courses,
   bridgeVersion,
-  piMcpReady,
+  searchRequest,
+  onSearchFocused,
+  openMenu,
+  menuId,
   pendingPlans,
   activeCourseId,
   threads,
@@ -91,16 +89,11 @@ export const Sidebar = React.memo(function Sidebar({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [appMenuOpen, setAppMenuOpen] = useState(false);
-  const [bridgeInfoOpen, setBridgeInfoOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [folderCourse, setFolderCourse] = useState<CourseNode | null>(null);
   const [collapsedCourses, setCollapsedCourses] = useState<Record<string, boolean>>({});
   const [collapsedChapters, setCollapsedChapters] = useState<Record<string, boolean>>({});
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({});
   const [collapsedResults, setCollapsedResults] = useState<Record<string, boolean>>({});
-  const [floatingMenu, setFloatingMenu] = useState<{ target: ContextMenuTarget; x: number; y: number } | null>(null);
-  const [moveSubmenuOpen, setMoveSubmenuOpen] = useState(false);
   const [hits, setHits] = useState<Set<string>>(new Set());
   const drag = useThreadDrag(async (id, parentId) => {
     const moved = await actions.moveNode('thread', id, parentId);
@@ -109,18 +102,15 @@ export const Sidebar = React.memo(function Sidebar({
     return moved;
   });
 
+  const searchInput = React.useRef<HTMLInputElement>(null);
   useEffect(() => {
-    const onFocusSearch = () => setSearchOpen(true);
-    window.addEventListener('chatbase:focus-search', onFocusSearch);
-    return () => window.removeEventListener('chatbase:focus-search', onFocusSearch);
-  }, []);
+    if (!searchRequest) return;
+    setSearchOpen(true);
+    searchInput.current?.focus();
+    onSearchFocused();
+  }, [searchRequest, onSearchFocused]);
 
-  useEffect(() => {
-    if (!floatingMenu) return setMoveSubmenuOpen(false);
-    const close = () => setFloatingMenu(null);
-    window.addEventListener('mousedown', close);
-    return () => window.removeEventListener('mousedown', close);
-  }, [floatingMenu]);
+  const { openSettings } = usePreferences();
 
   const q = searchQuery.trim().toLowerCase();
   useEffect(() => setCollapsedResults({}), [q]);
@@ -204,22 +194,7 @@ export const Sidebar = React.memo(function Sidebar({
     row?.scrollIntoView({ block: 'nearest' });
   }, []);
 
-  const openMenu = (e: React.MouseEvent<HTMLButtonElement>, target: ContextMenuTarget) => {
-    e.stopPropagation();
-    const rect = e.currentTarget.getBoundingClientRect();
-    setMoveSubmenuOpen(false);
-    setFloatingMenu({
-      target,
-      x: Math.min(window.innerWidth - 220, rect.left - 4),
-      y: Math.max(4, Math.min(window.innerHeight - 230 - (target.kind === 'thread' ? (target.thread.originals?.length ?? 0) * 38 : 0), rect.bottom + 6)),
-    });
-  };
-
-  const isMenuOpen = (kind: ContextMenuTarget['kind'], id: string) => {
-    const t = floatingMenu?.target;
-    if (!t || t.kind !== kind) return false;
-    return (t.kind === 'course' ? t.course.id : t.kind === 'chapter' ? t.chapter.id : t.kind === 'section' ? t.section.id : t.thread.id) === id;
-  };
+  const isMenuOpen = (kind: ContextMenuTarget['kind'], id: string) => menuId === kind + ':' + id;
 
   const MoreBtn = ({ active, title, target }: { active: boolean; title: string; target: ContextMenuTarget }) => (
     <button
@@ -250,6 +225,7 @@ export const Sidebar = React.memo(function Sidebar({
     return (
       <div
         key={th.id}
+        onContextMenu={(e) => openMenu(e, { kind: 'thread', thread: th })}
         ref={active && list === 'folder' ? revealChat : undefined}
         {...(list !== 'timeline' && drag.dropProps(th.parentId, items, { anchor: th, pinned }))}
         data-dragging={drag.source?.id === th.id || undefined}
@@ -284,6 +260,7 @@ export const Sidebar = React.memo(function Sidebar({
     return (
       <div key={`${keyPrefix}-${section.id}`} className="space-y-0.5">
         <div
+          onContextMenu={(e) => openMenu(e, { kind: 'section', course, chapter, section })}
           {...drag.dropProps(section.id, secThreads)}
           className={`group flex items-center justify-between pr-1.5 rounded-[10px] text-[14px] leading-[20px] transition-colors ${
             selected ? 'bg-[var(--bg-sidebar-active)] text-[var(--text-primary)]' : menuOpen ? 'bg-[var(--bg-sidebar-hover)] text-[var(--text-primary)]' : 'text-[var(--text-sidebar)] hover:bg-[var(--bg-sidebar-hover)]'
@@ -327,72 +304,6 @@ export const Sidebar = React.memo(function Sidebar({
       </div>
     );
   };
-
-  // Declarative floating context menu config for all 4 entity kinds
-  const menuSpec = useMemo(() => {
-    const t = floatingMenu?.target;
-    if (!t) return null;
-    if (t.kind === 'section') {
-      const { chapter, section } = t;
-      return {
-        primary: [
-          { icon: <Pin className="w-4 h-4 text-[var(--text-secondary)]" />, label: section.pinned ? '取消置顶小节' : '置顶小节', run: () => actions.pin('section', section.id) },
-          { icon: <Settings className="w-4 h-4 text-[var(--text-secondary)]" />, label: '编辑小节', run: () => actions.editFolder('section', chapter.id, section) },
-        ],
-        move: {
-          label: '移至章节',
-          options: allChaptersFlat.map((i) => ({ key: i.chapter.id, label: `${i.chapter.code} · ${i.chapter.title}`, disabled: i.chapter.id === chapter.id, run: () => actions.moveNode('section', section.id, i.chapter.id) })),
-        },
-        del: { label: '删除小节', run: () => actions.deleteNode('section', section.id) },
-      };
-    }
-    if (t.kind === 'chapter') {
-      const { course, chapter } = t;
-      return {
-        primary: [
-          { icon: <Plus className="w-4 h-4 text-[var(--text-secondary)]" />, label: '新建小节', run: () => actions.editFolder('section', chapter.id, undefined, String(chapter.sections.length + 1)) },
-          { icon: <Settings className="w-4 h-4 text-[var(--text-secondary)]" />, label: '编辑章节', run: () => actions.editFolder('chapter', course.id, chapter) },
-        ],
-        move: {
-          label: '移至课程',
-          options: courses.map((c) => ({ key: c.id, label: c.title, disabled: c.id === course.id, run: () => actions.moveNode('chapter', chapter.id, c.id) })),
-        },
-        del: { label: '删除章节', run: () => actions.deleteNode('chapter', chapter.id) },
-      };
-    }
-    if (t.kind === 'course') {
-      const { course } = t;
-      return {
-        primary: [
-          { icon: <Plus className="w-4 h-4 text-[var(--text-secondary)]" />, label: '新建章节', run: () => actions.editFolder('chapter', course.id, undefined, `第${course.chapters.length + 1}章`) },
-          { icon: <Settings className="w-4 h-4 text-[var(--text-secondary)]" />, label: '编辑课程', run: () => actions.editFolder('course', undefined, course) },
-          { icon: <FolderOpen size={16} className="text-[var(--text-secondary)]" />, label: course.folder ? '管理资料文件夹' : '关联资料文件夹', run: () => setFolderCourse(course) },
-          { icon: <Layers className="w-4 h-4 text-[var(--text-secondary)]" />, label: '新建课程', run: () => actions.editFolder('course') },
-        ],
-        del: { label: '删除课程', run: () => actions.deleteNode('course', course.id) },
-      };
-    }
-    const { thread } = t;
-    return {
-      primary: [
-        { icon: <Pin className="w-4 h-4 text-[var(--text-secondary)]" />, label: thread.pinned ? '取消置顶' : '置顶对话', run: () => actions.pin('thread', thread.id) },
-        { icon: <Settings className="w-4 h-4 text-[var(--text-secondary)]" />, label: '编辑标题', run: () => actions.renameThread(thread) },
-        ...(thread.originals ?? []).map((link) => ({
-          icon: <ExternalLink size={16} className="text-[var(--text-secondary)]" />,
-          label: `打开 ${PROVIDER_META[link.provider].shortLabel} 原对话`,
-          run: () => actions.openOriginal(thread.id, link),
-        })),
-      ],
-      move: {
-        label: '移至分区',
-        options: [
-          ...allSectionsFlat.map((i) => ({ key: i.section.id, label: `${i.section.code} ${i.section.title}`, disabled: i.section.id === thread.parentId, run: () => actions.moveNode('thread', thread.id, i.section.id) })),
-          ...(thread.parentId !== null ? [{ key: '__unfiled__', label: '移至未归档', disabled: false, muted: true, run: () => actions.moveNode('thread', thread.id, null) }] : []),
-        ],
-      },
-      del: { label: '删除对话', run: () => actions.deleteNode('thread', thread.id) },
-    };
-  }, [floatingMenu, actions, allChaptersFlat, allSectionsFlat, courses]);
 
   const activeCourse = courses.find((c) => c.id === activeCourseId) ?? courses[0];
 
@@ -450,6 +361,7 @@ export const Sidebar = React.memo(function Sidebar({
           <div className="relative flex items-center">
             <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 pointer-events-none" />
             <input
+              ref={searchInput}
               autoFocus
               type="text"
               value={searchQuery}
@@ -491,54 +403,6 @@ export const Sidebar = React.memo(function Sidebar({
         </button>
         {historyOpen && <HistoryDialog courses={courses} unfiled={unfiledThreads}
           onClose={() => setHistoryOpen(false)} onOpen={actions.selectThread} />}
-        <div className="relative">
-          <button type="button" onClick={() => setBridgeInfoOpen((v) => !v)} className={`${ROW_BTN} justify-between`}>
-            <span className="flex items-center gap-3">
-              <Wifi className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)] shrink-0" />
-              <span>网页桥接</span>
-            </span>
-            <span className="text-[12px] text-[var(--text-muted)]">
-              {bridgeVersion === null ? '未连接' : bridgeVersion ? '已连接' : '需重载'}
-            </span>
-          </button>
-          {bridgeInfoOpen && (
-            <div className="mx-2 mt-1 mb-1.5 px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--text-secondary)] space-y-1">
-              <p>
-                {bridgeVersion === null
-                  ? '请在 Chrome 或 Edge 中加载 apps/extension/dist。'
-                  : bridgeVersion
-                    ? `扩展 v${bridgeVersion} 已连接，发送时检查网页登录状态。`
-                    : '请在浏览器扩展管理页重新加载 Chatbase Web Bridge。'}
-              </p>
-              <label className="flex gap-2 mt-2">
-                <input
-                  type="checkbox"
-                  defaultChecked={localStorage.getItem('chatbase-temporary') === 'true'}
-                  onChange={(e) => localStorage.setItem('chatbase-temporary', String(e.target.checked))}
-                />
-                新建 ChatGPT 会话时使用临时聊天
-              </label>
-            </div>
-          )}
-        </div>
-        {window.chatbaseDesktop?.terminal && <button type="button" onClick={actions.openPiPanel} className={`${ROW_BTN} justify-between`}>
-          <span className="flex items-center gap-3">
-            <Terminal className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)] shrink-0" />
-            <span>Pi 终端</span>
-          </span>
-          <span className="text-[12px] text-[var(--text-muted)]">
-            Ctrl + J
-          </span>
-        </button>}
-        <button type="button" onClick={actions.openMcpModal} className={`${ROW_BTN} justify-between`}>
-          <span className="flex items-center gap-3">
-            <SlidersHorizontal className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)] shrink-0" />
-            <span>Pi MCP</span>
-          </span>
-          <span className="text-[12px] text-[var(--text-muted)]">
-            {pendingPlans ? <span className="text-[var(--accent-line)]">{pendingPlans} 份整理待确认</span> : piMcpReady ? '已注册' : '配置'}
-          </span>
-        </button>
       </div>
 
       <div className="flex-1 overflow-y-auto px-2 pb-6 space-y-4">
@@ -588,6 +452,7 @@ export const Sidebar = React.memo(function Sidebar({
               return (
                 <div key={course.id} className="space-y-1 pt-1.5">
                   <div
+                    onContextMenu={(e) => openMenu(e, { kind: 'course', course })}
                     {...drag.dropProps(course.id, children(course.id), {
                       expand: courseCollapsed ? () => collapseCourse(false) : undefined,
                     })}
@@ -631,6 +496,7 @@ export const Sidebar = React.memo(function Sidebar({
                         return (
                           <div key={chapter.id} className="space-y-0.5">
                             <div
+                              onContextMenu={(e) => openMenu(e, { kind: 'chapter', course, chapter })}
                               {...drag.dropProps(chapter.id, children(chapter.id), {
                                 expand: chapCollapsed ? () => collapseChapter(false) : undefined,
                               })}
@@ -700,14 +566,22 @@ export const Sidebar = React.memo(function Sidebar({
       </div>
 
       <div className="shrink-0 p-2 border-t border-[var(--border-subtle)]">
-        <button type="button" onClick={() => setSettingsOpen(true)} className={ROW_BTN}>
-          <Settings className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)]" />
-          <span>设置</span>
-        </button>
+        {!!pendingPlans && <button type="button" onClick={() => openSettings('pi')} className={ROW_BTN}>
+          <SlidersHorizontal size={16} className="text-[var(--accent-line)]" />
+          <span>{pendingPlans} 份整理待确认</span>
+        </button>}
+        <div className="flex items-center gap-1">
+          <button type="button" onClick={() => openSettings('general')} className={ROW_BTN} title="设置 (Ctrl+,)">
+            <Settings className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)]" />
+            <span>设置</span>
+          </button>
+          <button type="button" aria-label="网页桥接设置" title="网页桥接设置" onClick={() => openSettings('bridge')}
+            className="shrink-0 flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-sidebar-hover)] cursor-pointer">
+            <span className={'size-1.5 rounded-full ' + (bridgeVersion ? 'bg-[var(--accent-line)]' : 'bg-[var(--text-muted)]')} />
+            {bridgeVersion === null ? '桥接未连接' : bridgeVersion ? '桥接已连接' : '桥接需重载'}
+          </button>
+        </div>
       </div>
-      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)}
-        mcpReady={piMcpReady} openMcp={actions.openMcpModal} />}
-      {folderCourse && <CourseFolderDialog course={folderCourse} onClose={() => setFolderCourse(null)} />}
 
       {drag.source && (timelineMode || q) && (
         <div className="absolute left-full top-14 z-40 w-64 max-h-[80vh] overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2 shadow-xl text-[13px]">
@@ -734,70 +608,6 @@ export const Sidebar = React.memo(function Sidebar({
               ))}
             </div>
           ))}
-        </div>
-      )}
-
-      {floatingMenu && menuSpec && (
-        <div
-          style={{ left: `${floatingMenu.x}px`, top: `${floatingMenu.y}px` }}
-          onMouseDown={(e) => e.stopPropagation()}
-          className="fixed z-50 min-w-[196px] rounded-[16px] bg-[var(--bg-elevated)]/96 backdrop-blur-xl border border-[var(--border-strong)] shadow-[0_14px_40px_rgba(0,0,0,0.55)] p-1.5 text-[14px] text-[var(--text-primary)]"
-        >
-          {menuSpec.primary.map((item) => (
-            <button key={item.label} type="button" onClick={() => { item.run(); setFloatingMenu(null); }} className={MENU_ITEM}>
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          ))}
-
-          {menuSpec.move && (
-            <>
-              <div className="my-1 border-t border-[var(--border-subtle)]" />
-              <div className="relative">
-                <button
-                  type="button"
-                  onMouseEnter={() => setMoveSubmenuOpen(true)}
-                  onClick={() => setMoveSubmenuOpen((v) => !v)}
-                  className={`${MENU_ITEM} justify-between`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <List className="w-4 h-4 text-[var(--text-secondary)]" />
-                    <span>{menuSpec.move.label}</span>
-                  </span>
-                  <ChevronRight className="w-4 h-4 text-[var(--text-muted)]" />
-                </button>
-                {moveSubmenuOpen && (
-                  <div
-                    className={`absolute left-full ${floatingMenu.y > window.innerHeight - 300 ? 'bottom-0' : 'top-0'} ml-1.5 w-[224px] max-h-56 overflow-y-auto rounded-[16px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5`}
-                  >
-                    {menuSpec.move.options.map((opt) => (
-                      <button
-                        key={opt.key}
-                        type="button"
-                        disabled={opt.disabled}
-                        onClick={() => { opt.run(); setFloatingMenu(null); }}
-                        className={`w-full px-2.5 py-1.5 rounded-[9px] text-left text-[13px] hover:bg-[var(--bg-active)] disabled:opacity-35 truncate cursor-pointer ${
-                          'muted' in opt && opt.muted ? 'text-[var(--text-muted)]' : ''
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-
-          <div className="my-1 border-t border-[var(--border-subtle)]" />
-          <button
-            type="button"
-            onClick={() => { menuSpec.del.run(); setFloatingMenu(null); }}
-            className="w-full px-3 py-2 rounded-[10px] hover:bg-red-500/12 text-[#f87171] flex items-center gap-2.5 text-left transition-colors cursor-pointer"
-          >
-            <Trash2 className="w-4 h-4" />
-            <span>{menuSpec.del.label}</span>
-          </button>
         </div>
       )}
     </aside>

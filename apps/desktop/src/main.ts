@@ -7,7 +7,6 @@ import {
   ipcMain,
   Menu,
   nativeImage,
-  nativeTheme,
   shell,
   Tray,
 } from 'electron';
@@ -230,7 +229,6 @@ function stopServer() {
 }
 
 function applyTheme(theme: 'dark' | 'light') {
-  nativeTheme.themeSource = theme;
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const isDark = theme === 'dark';
   mainWindow.setBackgroundColor(isDark ? '#0f0f10' : '#ffffff');
@@ -374,7 +372,6 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
-    nativeTheme.themeSource = 'dark';
     try {
       await ensureServerRunning();
       createWindow();

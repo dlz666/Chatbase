@@ -1,0 +1,108 @@
+.settings-window {
+  margin: auto;
+  width: min(816px, 94vw);
+  max-width: none;
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 24px 90px #0004;
+  font-size: 14px;
+  overflow: hidden;
+}
+.settings-window::backdrop { background: rgb(0 0 0 / 46%); }
+.settings-window button, .settings-window select { cursor: pointer; }
+.settings-window button:disabled { cursor: default; }
+.settings-window :is(button, summary, select):focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+}
+.settings-layout {
+  display: grid;
+  grid-template-columns: 206px 1fr;
+  height: min(552px, 88dvh);
+}
+.settings-nav {
+  padding: 23px 14px;
+  background: var(--bg-sidebar);
+  border-inline-end: 1px solid var(--border-subtle);
+  overflow: auto;
+}
+.settings-nav nav { margin-top: 16px; display: grid; gap: 3px; }
+.settings-nav nav button {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.settings-nav nav button:hover { background: var(--bg-hover); }
+.settings-nav nav button[aria-current] {
+  color: var(--text-primary);
+  background: var(--bg-active);
+  font-weight: 500;
+}
+.settings-heading {
+  margin: 0 26px;
+  padding: 22px 0 17px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.settings-body { padding: 0 26px 24px; overflow: auto; overscroll-behavior: contain; }
+.settings-entry { padding: 18px 0; }
+.settings-entry:not([hidden]) ~ .settings-entry { border-top: 1px solid var(--border-subtle); }
+.settings-control, .settings-window kbd {
+  padding: 7px 12px;
+  font-size: 13px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  flex-shrink: 0;
+}
+.settings-control:hover { border-color: var(--text-muted); }
+select.settings-control { min-width: 112px; }
+.settings-window kbd { background-color: var(--bg-panel); padding: 3px 7px; border-radius: 6px; }
+.theme-choice { border-radius: 10px; }
+.theme-sample {
+  display: flex;
+  height: 88px;
+  margin-bottom: 9px;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: #fafafa;
+  color: #252529;
+}
+.theme-choice:hover .theme-sample { border-color: var(--text-muted); }
+.theme-choice[aria-pressed="true"] .theme-sample {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+}
+.theme-sample[data-theme="dark"] { background: #111113; color: #f4f4f5; }
+.theme-sample[data-theme="system"] { background: linear-gradient(115deg, #fafafa 50%, #111113 50%); }
+.theme-sample[data-theme="system"] .sample-thread i { background: #909095; opacity: .55; }
+.theme-sample[data-theme="system"] .sample-thread i:first-child { opacity: .4; }
+.sample-tree, .sample-thread { padding: 12px 6%; display: flex; flex-direction: column; gap: 7px; }
+.sample-tree { width: 30%; background: #85859026; }
+.sample-thread { width: 70%; padding-top: 16px; }
+.theme-sample i { background: currentColor; opacity: .25; height: 4px; border-radius: 4px; }
+.sample-tree i:nth-child(2) { width: 78%; }
+.sample-tree i:last-child { width: 58%; }
+.sample-thread i:first-child { width: 44%; align-self: flex-end; height: 10px; opacity: .14; }
+.sample-thread i:nth-child(3) { width: 68%; }
+.sample-thread i:last-child { height: 13px; margin-top: auto; opacity: .15; border-radius: 8px; }
+@media (max-width: 680px) {
+  .settings-layout { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .settings-nav { padding: 12px; }
+  .settings-nav h2 { display: none; }
+  .settings-nav nav { display: flex; overflow-x: auto; margin-top: 8px; }
+  .settings-nav nav button { padding: 6px 10px; }
+  .settings-heading { margin-inline: 15px; padding-block: 10px; }
+  .settings-body { padding-inline: 15px; }
+  .theme-sample { height: 72px; }
+  .sample-tree, .sample-thread { gap: 4px; }
+}

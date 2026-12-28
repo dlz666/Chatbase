@@ -1,3 +1,4 @@
+import { usePreferences } from '../preferences';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
@@ -154,6 +155,7 @@ export function ConversationView({
   onSendMessage,
   onAdoptArenaReply,
 }: ConversationViewProps) {
+  const { prefs, isSendKey } = usePreferences();
   const [refreshing, setRefreshing] = useState(false);
   const [refreshed, setRefreshed] = useState<{ id: string; text: string }>();
   useEffect(() => {
@@ -181,9 +183,8 @@ export function ConversationView({
   const selected = currentMaterials(picked, course, materials);
   const isSide = /^\/side(?: |$)/.test(composerText.trim());
   const prevProvider = [...thread.messages].reverse().find((m) => m.role === 'assistant')?.provider;
-  const [targetProvider, setTargetProvider] = useState<WebProviderId | 'dual'>(
-    prevProvider && prevProvider !== 'merged' ? prevProvider : 'chatgpt-web'
-  );
+  const [chosenProvider, setTargetProvider] = useState<WebProviderId | 'dual'>();
+  const targetProvider = chosenProvider ?? (prevProvider && prevProvider !== 'merged' ? prevProvider : prefs.defaultProvider);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [viewingRawIds, setViewingRawIds] = useState<Record<string, boolean>>({});
@@ -211,7 +212,7 @@ export function ConversationView({
   }, []);
 
   useEffect(() => { if (failedDraft) setComposerText(failedDraft); }, [failedDraft]);
-  useEffect(() => { if (stream) scrollEndRef.current?.scrollIntoView(); }, [stream]);
+  useEffect(() => { if (stream && prefs.autoScroll) scrollEndRef.current?.scrollIntoView(); }, [stream, prefs.autoScroll]);
 
   const handleMouseUpInMessage = (messageId: string, element: HTMLElement) => {
     const sel = window.getSelection();
@@ -351,7 +352,7 @@ export function ConversationView({
       )}
 
       <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-8 pt-6 pb-2">
-        <div className="max-w-[768px] mx-auto space-y-7">
+        <div className="max-w-[var(--chat-width)] mx-auto space-y-7">
           {timelineEntries.map((entry) => {
             if (entry.kind === 'side-group') {
               const expanded = !!expandedSideGroups[entry.key];
@@ -399,7 +400,7 @@ export function ConversationView({
                       if (sm.role === 'user') {
                         return (
                           <div key={sm.id} className="flex justify-end">
-                            <div className="max-w-[85%] px-3.5 py-2 rounded-2xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] text-[14.5px] leading-relaxed text-[var(--text-primary)]">
+                            <div className="max-w-[85%] px-3.5 py-2 rounded-2xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] text-[length:var(--chat-font)] leading-relaxed text-[var(--text-primary)]">
                               <MathMarkdown content={smText} />
                             </div>
                           </div>
@@ -467,7 +468,7 @@ export function ConversationView({
                     />
                   ) : (
                     <>
-                      <div className="max-w-[82%] px-4 py-2.5 rounded-3xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] text-[15.5px] leading-[1.65] text-[var(--text-primary)]">
+                      <div className="max-w-[82%] px-4 py-2.5 rounded-3xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] text-[length:var(--chat-font)] leading-[1.65] text-[var(--text-primary)]">
                         {msg.attachmentNames?.length && <div className="text-xs text-[var(--text-secondary)] break-all mb-1">附件 · {msg.attachmentNames.join('、')}</div>}
                         <div onMouseUp={(e) => handleMouseUpInMessage(msg.id, e.currentTarget)}><QuestionContent text={effectiveText} /></div>
                       </div>
@@ -588,7 +589,7 @@ export function ConversationView({
           {arenaCompare && (
             <div className="space-y-4 pt-2">
               <div className="flex justify-end">
-                <div className="max-w-[82%] px-4 py-2.5 rounded-3xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] text-[15.5px] text-[var(--text-primary)]">
+                <div className="max-w-[82%] px-4 py-2.5 rounded-3xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] text-[length:var(--chat-font)] text-[var(--text-primary)]">
                   {arenaCompare.attachmentNames?.length && <div className="text-xs text-[var(--text-secondary)] break-all mb-1">附件 · {arenaCompare.attachmentNames.join('、')}</div>}
                   {arenaCompare.prompt}
                 </div>
@@ -651,7 +652,7 @@ export function ConversationView({
       </div>
 
       <div className="shrink-0 pt-2 pb-4 px-5 sm:px-8">
-        <div className="max-w-[768px] mx-auto">
+        <div className="max-w-[var(--chat-width)] mx-auto">
           {agent ? (
             <LocalAgent key={JSON.stringify([agent.message?.id, agent.mode, agent.selection])} target={agent} files={materials}
               course={course} initialFiles={selected} threadId={thread.id}
@@ -676,9 +677,9 @@ export function ConversationView({
                 ref={composer}
                 value={composerText}
                 onChange={(e) => setComposerText(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); handleSend(e); } }}
+                onKeyDown={(e) => { if (isSendKey(e)) { e.preventDefault(); handleSend(e); } }}
                 placeholder="发送消息（输入 /side 可直接开启临时旁路 Side chat）..."
-                className="w-full max-h-36 resize-none bg-transparent px-2 py-1 text-[15.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                className="w-full max-h-36 resize-none bg-transparent px-2 py-1 text-[length:var(--chat-font)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
               />
               <div className="pt-2 flex flex-wrap items-center gap-1">
                 <div className="group flex items-center gap-0.5" data-dual={targetProvider === 'dual' ? '' : undefined}>

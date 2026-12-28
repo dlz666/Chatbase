@@ -1,5 +1,7 @@
+import { usePreferences } from '../preferences';
+import { useActionMenu } from './ActionMenu';
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, Bot, Check, ChevronDown, Columns2, FileText, FolderOpen, Inbox, Paperclip, Search, Trash2, Upload, X } from 'lucide-react';
+import { BookOpen, Bot, Check, ChevronDown, Columns2, FileText, FolderOpen, Inbox, Paperclip, Search, Settings, Trash2, Upload, X } from 'lucide-react';
 import { CourseFiles, CourseFolderDialog } from './CourseFolder';
 import { PROVIDER_META, type CourseNode } from '../types/study';
 import { MAX_MATERIAL_BYTES, MAX_MATERIALS, type CourseMaterial } from '../../../../shared/bridge';
@@ -204,6 +206,8 @@ export function MaterialPicker({ course, files, selected, onSelect, busy }: {
 }) {
   const { open, setOpen, root, trigger } = usePopup();
   const input = useRef<HTMLInputElement>(null);
+  const { openSettings } = usePreferences();
+  const actionMenu = useActionMenu();
   const [saving, setSaving] = useState(false);
   const [settings, setSettings] = useState(false);
   const [uploads, setUploads] = useState(false);
@@ -245,7 +249,23 @@ export function MaterialPicker({ course, files, selected, onSelect, busy }: {
   }
   return (
     <div ref={root}>
+      {actionMenu.menu}
       <button type="button" className={tool} ref={trigger} aria-expanded={open} aria-label="课程资料库与上传文件"
+        onContextMenu={(e) => {
+          setOpen(false);
+          actionMenu.show(e, [
+            ...(course?.folder ? [{ icon: FolderOpen, label: '浏览课程文件夹', run: () => {
+              setUploads(false); setError(''); setOpen(true);
+            }}] : []),
+            { icon: FileText, label: '查看已上传资料', run: () => { setUploads(true); setError(''); setOpen(true); } },
+            { icon: Upload, label: '上传文件', disabled: saving || busy, run: () => {
+              setUploads(true); setError(''); setOpen(true); input.current?.click();
+            }},
+            ...(course ? [{ icon: FolderOpen, label: course.folder ? '管理资料文件夹' : '关联资料文件夹',
+              divider: true, disabled: saving || busy, run: () => setSettings(true) }] : []),
+            { icon: Settings, label: '资料库设置', run: () => openSettings('library') },
+          ]);
+        }}
         title="课程资料库与上传文件" onClick={() => { setOpen(!open); setUploads(false); setError(''); }}>
         <Paperclip size={16} strokeWidth={1.7} />
         <span className="hidden @[600px]:inline group-data-[dual]:hidden">资料</span>

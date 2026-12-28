@@ -1,3 +1,4 @@
+import { usePreferences } from '../preferences';
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, BookmarkPlus, Layers, MessageSquare, RotateCcw, X } from 'lucide-react';
 import { AIProviderId, PROVIDER_META, SideChatTurn, VisualWidgetData } from '../types/study';
@@ -63,6 +64,7 @@ export function RightDrawer({
   onCloseSideChat,
   onUnpinWidget,
 }: RightDrawerProps) {
+  const { prefs, isSendKey } = usePreferences();
   const [input, setInput] = useState('');
   const [provider, setProvider] = useState<WebProviderId>('chatgpt-web');
   const [savedToast, setSavedToast] = useState<string | null>(null);
@@ -80,8 +82,8 @@ export function RightDrawer({
   }, [draft]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [sideChatTurns.length, stream]);
+    if (prefs.autoScroll) endRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [sideChatTurns.length, stream, prefs.autoScroll]);
 
   if (!openSideChat && !pinnedWidget) return null;
   const currentTab = pinnedWidget && (activeTab === 'visual' || !openSideChat) ? 'visual' : 'sidechat';
@@ -187,7 +189,7 @@ export function RightDrawer({
               sideChatTurns.map((turn) =>
                 turn.role === 'user' ? (
                   <div key={turn.id} className="flex justify-end">
-                    <div className="max-w-[88%] px-3.5 py-2 rounded-2xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] text-[14px] leading-relaxed text-[var(--text-primary)]">
+                    <div className="max-w-[88%] px-3.5 py-2 rounded-2xl bg-[var(--bg-composer)] border border-[var(--border-subtle)] text-[length:var(--chat-font)] leading-relaxed text-[var(--text-primary)]">
                       {turn.quote && <blockquote>「{turn.quote.text}」</blockquote>}
                       {turn.content}
                     </div>
@@ -245,9 +247,9 @@ export function RightDrawer({
                 rows={1}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSubmit(e); } }}
+                onKeyDown={(e) => { if (isSendKey(e)) { e.preventDefault(); handleSubmit(e); } }}
                 placeholder="在 Side chat 中临时追问..."
-                className="w-full resize-none bg-transparent px-2 py-1 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                className="w-full resize-none bg-transparent px-2 py-1 text-[length:var(--chat-font)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
               />
               <div className="pt-1 px-1 flex items-center justify-between gap-1.5">
                 <div className="flex items-center gap-1">
