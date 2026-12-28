@@ -63,6 +63,8 @@ bridge.on('message', (data) => {
     return;
   }
   if (job.type === 'HISTORY_LIST' || job.type === 'HISTORY_READ') {
+    if (job.type === 'HISTORY_READ' && job.progress)
+      bridge.send(JSON.stringify({ type: 'HISTORY_PROGRESS', id, text: '正在读取图片…' }));
     const result = job.type === 'HISTORY_READ' ? { ...source, turns: source.turns.slice(job.offset) }
       : job.grouped ? {
         items: [{ ...source, pinned: true, projectId: 'g-p-stats' }],
@@ -188,7 +190,7 @@ bridge.on('message', (data) => {
     );
     return;
   }
-  if (job.text.endsWith('fail')) {
+  if (job.text.endsWith('fail') || job.model === 'simulate-captcha') {
     bridge.send(JSON.stringify({ id, type: 'ERROR', error: 'CAPTCHA_REQUIRED' }));
     return;
   }
@@ -573,6 +575,7 @@ test('history import, continuation, incremental sync, local edits, conflicts and
   await assert.rejects(api('import_chatgpt', { remoteId: 'wrong-id' }), /网页分支/);
   const { id: threadId, created, added } = await sync();
   assert.ok(created && added === 1);
+  assert.ok(events.some(event => event.type === 'HISTORY_PROGRESS' && event.remoteId === remoteId && event.text === '正在读取图片…'));
   assert.equal((await sync()).added, 0);
   assert.equal((await api('chatgpt_history'))[0].threadId, threadId);
   const catalog = await api('chatgpt_history', { grouped: true });
@@ -821,4 +824,92 @@ test('course files remain local until explicitly attached and cannot cross cours
   assert.deepEqual(turns[0].attachmentNames, [file.name]);
   assert.deepEqual(turns.at(-2).attachmentNames, [file.name]);
   await assert.rejects(api('send', message), /已移除/);
+});
+
+test('each new web provider retains its own conversation within the same thread', async () => {
+  const { id: threadId } = await api('create_thread', { title: '网页续聊' });
+  const urls = {
+    'deepseek-web': 'https://chat.deepseek.com/a/chat/s/',
+    'doubao-web': 'https://www.doubao.com/chat/',
+    'qianwen-web': 'https://www.qianwen.com/chat/',
+  };
+  const sessions = [];
+  for (const [provider, prefix] of Object.entries(urls)) {
+    await api('send', { threadId, provider, content: '问题' });
+    assert.equal(jobs.at(-1)?.provider, provider);
+    assert.equal(jobs.at(-1)?.remoteId, undefined);
+    const id = 'url-' + jobs.length;
+    sessions.push({ provider, url: prefix + id });
+    await api('send', { threadId, provider, content: '继续' });
+    assert.equal(jobs.at(-1)?.remoteId, id);
+  }
+  const { originals } = (await api('state')).threads.find((t: { id: string }) => t.id === threadId);
+  assert.deepEqual(originals, sessions);
+  // Switching back after other providers have contributed must migrate the newer context.
+  await api('send', { threadId, provider: 'deepseek-web', content: '综合回答' });
+  assert.equal(jobs.at(-1)?.remoteId, undefined);
+  assert.match(jobs.at(-1)!.text, /继续/);
+});
+
+test('same remote ID in all six histories is isolated across import, course assignment, sync and continuation', async (t) => {
+  const { webProviders, conversationPrefix } = await import('../../../shared/bridge.ts');
+  const { syncOpenHistory } = await import('../src/history.ts');
+  const saved = { ...source };
+  Object.assign(source, { remoteId: 'shared-id', keys: ['turn1'], turns: [{ question: '一个问题', answer: { content: '答案' } }] });
+  t.after(() => { Object.assign(source, saved); });
+  const { courseId } = await api('create_folder', { level: 'course', title: '导入课程' });
+  const ids = new Map();
+  for (const provider of webProviders) {
+    const input = { provider, remoteId: source.remoteId, courseId };
+    assert.equal((await api('web_history', { provider }))[0].threadId, undefined);
+    assert.equal(jobs.at(-1)?.provider, provider);
+    const result = await api('import_history', input);
+    assert.equal(jobs.at(-1)?.provider, provider);
+    assert.ok(result.created && result.added === 1);
+    assert.equal(result.courseId, courseId);
+    ids.set(provider, result.id);
+    assert.equal((await api('import_history', input)).added, 0);
+    const row = (await api('state')).threads.find((x: { id: string }) => x.id === result.id);
+    assert.equal(row.messages[1].provider, provider);
+    assert.equal(row.originals[0].url, conversationPrefix[provider] + source.remoteId);
+    assert.equal((await api('web_history', { provider, grouped: true })).items[0].threadId, result.id);
+    if (provider !== 'deepseek-web') await api('set_history_sync', { provider, threadId: result.id, enabled: false });
+  }
+  assert.equal(new Set(ids.values()).size, 6);
+  source.keys.push('turn2');
+  source.turns.push({ question: '追加', answer: { content: '追加答案' } });
+  const changes: string[] = [];
+  await syncOpenHistory(id => changes.push(id));
+  assert.deepEqual(changes, [ids.get('deepseek-web')]);
+  for (const [provider, threadId] of ids) {
+    await api('send', { provider, threadId, content: '接着问' });
+    assert.equal(jobs.at(-1)?.remoteId, source.remoteId);
+    await api('delete', { kind: 'thread', id: threadId });
+  }
+  await assert.rejects(api('web_history', { provider: 'bad' }));
+  await assert.rejects(api('import_history', { provider: 'doubao-web', remoteId: 'shared-id', project: { id: 'x', title: '课程' } }), /项目映射/);
+});
+
+test('compare preserves platform order, models, privacy and successful replies when the other side fails', async () => {
+  const { id: threadId } = await api('create_thread', { title: '对比' });
+  const compare = (sides: object[]) => api('compare', { threadId, content: '并排回答', sides, temporary: true });
+  const start = jobs.length;
+  await assert.rejects(compare([{ provider: 'claude-web' }, { provider: 'claude-web' }]), /不同的平台/);
+  await assert.rejects(compare([{ provider: 'bad' }, { provider: 'qianwen-web' }]));
+  await assert.rejects(compare([{ provider: 'gemini-web' }]));
+  assert.equal(jobs.length, start);
+  const sides = [{ provider: 'claude-web', model: 'Opus' }, { provider: 'chatgpt-web', model: 'Thinking', thinkingLevel: '高' }];
+  const first = await compare(sides);
+  assert.deepEqual(first.sides.map((side: { model: string }) => side.model), ['Opus', 'Thinking 高']);
+  assert.deepEqual(jobs.slice(-2).map(j => [j.provider, j.temporary]), [['claude-web', undefined], ['chatgpt-web', true]]);
+  assert.deepEqual(await api('get_thread_messages', { threadId }), []);
+  const second = await compare([{ provider: 'gemini-web', model: 'simulate-captcha' }, { provider: 'doubao-web' }]);
+  assert.match(second.sides[0].error, /人机验证/);
+  assert.equal(second.sides[1].reply, 'old result');
+  const both = await compare([{ provider: 'qianwen-web' }, { provider: 'deepseek-web' }]);
+  assert.deepEqual(both.sides.map((s: { provider: string }) => s.provider), ['qianwen-web', 'deepseek-web']);
+  for (const side of [first.sides[0], second.sides[1], ...both.sides]) {
+    await api('adopt', { threadId, prompt: first.prompt, chosenContent: side.reply, provider: side.provider, model: side.model });
+    assert.equal((await api('get_thread_messages', { threadId })).at(-1).provider, side.provider);
+  }
 });

@@ -1,4 +1,4 @@
-export type AIProviderId = 'chatgpt-web' | 'gemini-web' | 'claude-web' | 'merged';
+export type AIProviderId = import('../../../../shared/bridge.ts').Provider | 'merged';
 
 export type VisualWidgetData =
   | (import('../../../../shared/bridge.ts').Widget & { type?: never })
@@ -96,5 +96,8 @@ export const PROVIDER_META: Record<
   'chatgpt-web': { label: 'ChatGPT Web', shortLabel: 'ChatGPT', modeTag: '网页桥接 · 原生交互示意图' },
   'gemini-web': { label: 'Gemini Web', shortLabel: 'Gemini', modeTag: '网页桥接 · 长推导与交叉核验' },
   'claude-web': { label: 'Claude Web', shortLabel: 'Claude', modeTag: '网页桥接 · 结构化精炼表达' },
+  'deepseek-web': { label: 'DeepSeek Web', shortLabel: 'DeepSeek', modeTag: '网页桥接 · DeepSeek' },
+  'doubao-web': { label: '豆包 Web', shortLabel: '豆包', modeTag: '网页桥接 · 豆包' },
+  'qianwen-web': { label: '千问 Web', shortLabel: '千问', modeTag: '网页桥接 · 千问' },
   merged: { label: '多模型融合定稿', shortLabel: '融合定稿', modeTag: 'ChatGPT + Gemini 择优整合' },
 };

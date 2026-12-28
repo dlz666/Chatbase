@@ -1,6 +1,16 @@
+import type { UpdateState } from '../../../shared/updates';
 import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('chatbaseDesktop', {
+  updates: {
+    get: (): Promise<UpdateState> => ipcRenderer.invoke('updates:get'),
+    run: (action: 'check' | 'install'): Promise<void> => ipcRenderer.invoke('updates:run', action),
+    subscribe(callback: (state: UpdateState) => void) {
+      const listener = (_: unknown, state: UpdateState) => callback(state);
+      ipcRenderer.on('updates:state', listener);
+      return () => ipcRenderer.off('updates:state', listener);
+    },
+  },
   terminal: {
     start: (cols: number, rows: number): Promise<string> => ipcRenderer.invoke('pty:start', cols, rows),
     write: (input: string) => ipcRenderer.send('pty:write', input),

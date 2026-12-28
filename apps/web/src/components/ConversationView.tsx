@@ -1,3 +1,4 @@
+import { ComparisonPicker, savedPair } from './ComparisonPicker';
 import { usePreferences } from '../preferences';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -34,10 +35,7 @@ import { VisualWidgetCard } from './VisualWidgets';
 interface DualArenaComparison {
   prompt: string;
   attachmentNames?: string[];
-  chatgptReply: string;
-  geminiReply: string;
-  chatgptModel?: string;
-  geminiModel?: string;
+  sides: { provider: WebProviderId; reply?: string; model?: string; error?: string }[];
 }
 
 interface ConversationViewProps {
@@ -49,7 +47,7 @@ interface ConversationViewProps {
   onRecapture: (messageId: string) => Promise<{ staticCards: number } | undefined>;
   onCompare: (
     content: string,
-    models?: { chatgptModel?: string; geminiModel?: string; chatgptThinkingLevel?: string; geminiThinkingLevel?: string; materialIds?: string[] }
+    models: { sides: { provider: WebProviderId; model?: string; thinkingLevel?: string }[]; materialIds?: string[] }
   ) => Promise<DualArenaComparison | undefined>;
   failedDraft?: string;
   thread: ConversationThread;
@@ -191,6 +189,7 @@ export function ConversationView({
   const [expandedExcluded, setExpandedExcluded] = useState<Record<string, boolean>>({});
   const [expandedSideGroups, setExpandedSideGroups] = useState<Record<string, boolean>>({});
   const [selectionMenu, setSelectionMenu] = useState<{ messageId: string; selectedText: string; x: number; y: number } | null>(null);
+  const [pair, setPair] = useState(savedPair);
   const [arenaCompare, setArenaCompare] = useState<DualArenaComparison | null>(null);
   const [sending, setSending] = useState(false);
   const busy = sending || !!stream;
@@ -241,10 +240,10 @@ export function ConversationView({
     if (targetProvider === 'dual') {
       const result = await onCompare(trimmed, {
         materialIds,
-        chatgptModel: modelPicker.selectedModels['chatgpt-web'],
-        geminiModel: modelPicker.selectedModels['gemini-web'],
-        chatgptThinkingLevel: modelPicker.selectedThinkingLevels['chatgpt-web'],
-        geminiThinkingLevel: modelPicker.selectedThinkingLevels['gemini-web'],
+        sides: pair.map(provider => ({
+          provider, model: modelPicker.selectedModels[provider],
+          thinkingLevel: modelPicker.selectedThinkingLevels[provider],
+        })),
       });
       if (result) {
         setArenaCompare(result);
@@ -602,10 +601,7 @@ export function ConversationView({
                   <button type="button" onClick={() => setArenaCompare(null)} className="hover:text-[var(--text-primary)] cursor-pointer">放弃</button>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                  {([
-                    { provider: 'chatgpt-web' as const, reply: arenaCompare.chatgptReply, model: arenaCompare.chatgptModel },
-                    { provider: 'gemini-web' as const, reply: arenaCompare.geminiReply, model: arenaCompare.geminiModel },
-                  ]).map((side) => (
+                  {arenaCompare.sides.map((side) => (
                     <div key={side.provider} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 flex flex-col justify-between gap-3">
                       <div className="space-y-2">
                         <div className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-secondary)]">
@@ -613,29 +609,31 @@ export function ConversationView({
                           {PROVIDER_META[side.provider].label}
                           {side.model && <span className="text-[11.5px] font-normal text-[var(--text-muted)]">· {side.model}</span>}
                         </div>
-                        <MathMarkdown content={side.reply} />
+                        {side.error ? <p role="alert" className="text-xs text-red-400">{side.error}</p> :
+                          <MathMarkdown content={side.reply ?? ''} />}
                       </div>
-                      <button
+                      {side.reply && <button
                         type="button"
                         onClick={async () => {
+                          if (!side.reply) return;
                           if (await onAdoptArenaReply({ prompt: arenaCompare.prompt, attachmentNames: arenaCompare.attachmentNames, chosenContent: side.reply, provider: side.provider, model: side.model })) setArenaCompare(null);
                         }}
                         className="w-full py-1.5 rounded-lg bg-[var(--bg-hover)] hover:bg-[var(--bg-active)] text-[12.5px] font-medium text-[var(--text-primary)] transition-colors cursor-pointer"
                       >
                         采纳 {PROVIDER_META[side.provider].shortLabel} 版本
-                      </button>
+                      </button>}
                     </div>
                   ))}
                 </div>
-                <button
+                {arenaCompare.sides.every(side => side.reply) && <button
                   type="button"
                   onClick={async () => {
-                    if (await onAdoptArenaReply({ prompt: arenaCompare.prompt, attachmentNames: arenaCompare.attachmentNames, chosenContent: `${arenaCompare.chatgptReply}\n\n${arenaCompare.geminiReply}`, provider: 'merged' })) setArenaCompare(null);
+                    if (await onAdoptArenaReply({ prompt: arenaCompare.prompt, attachmentNames: arenaCompare.attachmentNames, chosenContent: arenaCompare.sides.map(side => side.reply).join('\n\n'), provider: 'merged' })) setArenaCompare(null);
                   }}
                   className="w-full py-2 rounded-xl bg-[var(--text-primary)] text-[var(--bg-canvas)] text-[12.5px] font-medium hover:opacity-90 cursor-pointer"
                 >
                   合并两家回答写入主线
-                </button>
+                </button>}
               </div>
             </div>
           )}
@@ -666,10 +664,12 @@ export function ConversationView({
               </div>
             )}
             <div className="@container relative p-3">
+              {targetProvider === 'dual' && !isSide &&
+                <ComparisonPicker pair={pair} onChange={setPair} picker={modelPicker} disabled={busy} />}
               <SelectedMaterials
                 files={selected}
                 onRemove={(id) => setPicked(selected.filter((file) => file.id !== id))}
-                recipient={isSide ? null : targetProvider === 'dual' ? 'ChatGPT 和 Gemini' : PROVIDER_META[targetProvider].shortLabel}
+                recipient={isSide ? null : targetProvider === 'dual' ? pair.map(id => PROVIDER_META[id].shortLabel).join(' 和 ') : PROVIDER_META[targetProvider].shortLabel}
                 busy={busy}
               />
               <textarea
@@ -696,12 +696,7 @@ export function ConversationView({
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-1.5 ml-auto">
                   <ModePicker value={targetProvider} onChange={setTargetProvider} />
-                  {targetProvider === 'dual' ? (
-                    <>
-                      <BoundModelSelector picker={modelPicker} provider="chatgpt-web" prefix="GPT" compact align="right" />
-                      <BoundModelSelector picker={modelPicker} provider="gemini-web" prefix="Gemini" compact align="right" />
-                    </>
-                  ) : (
+                  {targetProvider !== 'dual' && (
                     <BoundModelSelector key={targetProvider} picker={modelPicker} provider={targetProvider} align="right" />
                   )}
                   <SendButton disabled={!canSend} />

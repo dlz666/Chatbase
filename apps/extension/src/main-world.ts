@@ -1,4 +1,4 @@
-// Runs in MAIN world at document_start on chatgpt.com, gemini.google.com, claude.ai.
+// Runs in MAIN world at document_start on supported chat pages.
 // 1. Prevents Chromium background-tab requestAnimationFrame freeze (0 FPS).
 // 2. Passively tracks active conversation HTTP streams (read-only clone, zero request mutation).
 
@@ -56,6 +56,7 @@ if (!window.__CHATBASE_MAIN_INSTALLED__) {
     method.toUpperCase() === 'POST' &&
     (/\/backend-api\/(?:f\/)?conversation(?:\?|$|\/)/.test(url) ||
       /StreamGenerate|BardChatUi/i.test(url) ||
+      /\/(?:chat\/completion|chat\/completions|chat\/stream|completion\/stream|chat\/v\d+\/completion)(?:[/?]|$)/i.test(url) ||
       /\/api\/organizations\/[^/]+\/chat_conversations\/[^/]+\/completion/.test(url));
 
   const nativeFetch = window.fetch;

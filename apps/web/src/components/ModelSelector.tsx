@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, RefreshCw } from 'lucide-react';
-import type { ModelListResult, ModelOption } from '../../../../shared/bridge';
+import { modelPickerProviders, type ModelListResult, type ModelOption } from '../../../../shared/bridge';
 import { api } from '../api';
 import { PROVIDER_META } from '../types/study';
 import { ChatGPTMenu } from './ChatGPTMenu';
 
-export type WebProviderId = 'chatgpt-web' | 'gemini-web' | 'claude-web';
+export type WebProviderId = import('../../../../shared/bridge').Provider;
 
 export interface SyncedModelCache {
   current?: string;
@@ -32,6 +32,9 @@ export interface ModelPickerBundle {
 
 const PRESET_MODELS: Record<WebProviderId, ModelOption[]> = {
   'chatgpt-web': [],
+  'deepseek-web': [],
+  'doubao-web': [],
+  'qianwen-web': [],
   'gemini-web': [
     { id: '自动', label: '自动', description: '根据需求调整回答' },
     { id: '快速', label: '快速', description: 'Flash 快速响应' },
@@ -396,6 +399,9 @@ export function BoundModelSelector({
   provider,
   ...rest
 }: { picker: ModelPickerBundle; provider: WebProviderId } & Pick<ModelSelectorProps, 'prefix' | 'compact' | 'placement' | 'align'>) {
+  if (!modelPickerProviders.some(id => id === provider)) {
+    return <span className="text-xs text-[var(--text-secondary)] whitespace-nowrap" title="请在对应网页选择模型和思考模式">跟随网页</span>;
+  }
   return (
     <ModelSelector
       provider={provider}

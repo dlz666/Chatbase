@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowUp, Check, Copy } from 'lucide-react';
 import { PROVIDER_META } from '../types/study';
 import { ProviderGlyph } from './Icons';
+import { webProviders } from '../../../../shared/bridge';
 import type { WebProviderId } from './ModelSelector';
 
 export function CopyButton({
@@ -42,19 +43,27 @@ export function CopyButton({
 }
 
 export function ProviderPills({
-  providers,
+  providers = webProviders,
   active,
   onSelect,
   compact = false,
 }: {
-  providers: WebProviderId[];
+  providers?: readonly WebProviderId[];
   active: string;
   onSelect: (id: WebProviderId) => void;
   compact?: boolean;
 }) {
   return (
     <>
-      {providers.map((id) => (
+      {compact ? (
+        <label className="flex items-center gap-1 text-xs font-medium cursor-pointer">
+          <ProviderGlyph provider={active as WebProviderId} />
+          <select aria-label="旁路对话平台" value={active} onChange={(e) => onSelect(e.target.value as WebProviderId)}
+            className="bg-[var(--bg-composer)] cursor-pointer max-w-24">
+            {providers.map((id) => <option key={id} value={id}>{PROVIDER_META[id].shortLabel}</option>)}
+          </select>
+        </label>
+      ) : providers.map((id) => (
         <button
           key={id}
           type="button"

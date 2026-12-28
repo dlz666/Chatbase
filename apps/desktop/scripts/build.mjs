@@ -53,6 +53,9 @@ const serverStage = resolve(desktopDir, 'resources', 'server');
 mkdirSync(serverStage, { recursive: true });
 await esbuild.build({
   entryPoints: [resolve(rootDir, 'apps', 'server', 'src', 'index.ts')],
+  define: {
+    __CHATBASE_BRIDGE_VERSION__: JSON.stringify(JSON.parse(readFileSync(resolve(rootDir, 'apps', 'extension', 'public', 'manifest.json'), 'utf8')).version),
+  },
   bundle: true,
   platform: 'node',
   target: 'node20',

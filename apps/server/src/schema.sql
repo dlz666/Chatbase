@@ -30,11 +30,13 @@ CREATE TABLE IF NOT EXISTS threads (
   pinned INTEGER NOT NULL DEFAULT 0, sync_strategy TEXT NOT NULL DEFAULT 'clean'
     CHECK(sync_strategy IN ('clean','implicit_patch','clean_reseed')),
   last_edit_diff_json TEXT, chatgpt_conv_id TEXT, gemini_conv_id TEXT, claude_conv_id TEXT,
+  deepseek_conv_id TEXT, doubao_conv_id TEXT, qianwen_conv_id TEXT,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS chatgpt_history (
-  remote_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL UNIQUE REFERENCES threads ON DELETE CASCADE,
-  turn_keys TEXT NOT NULL, auto_sync INTEGER NOT NULL DEFAULT 1
+CREATE TABLE IF NOT EXISTS web_history (
+  provider TEXT NOT NULL, remote_id TEXT NOT NULL, thread_id TEXT NOT NULL REFERENCES threads ON DELETE CASCADE,
+  turn_keys TEXT NOT NULL, auto_sync INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY(provider,remote_id), UNIQUE(provider,thread_id)
 );
 -- A null destination is an explicit choice to keep this project's imports unfiled.
 CREATE TABLE IF NOT EXISTS chatgpt_project_courses (

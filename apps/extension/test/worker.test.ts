@@ -15,7 +15,7 @@ const target = home + 'c/target';
 type Tab = {
   id: number; url: string; windowId?: number; active?: boolean; discarded?: boolean;
   draft?: string; state?: string; pendingUrl?: string; status?: string;
-  catalog?: HistoryCatalog;
+  catalog?: HistoryCatalog; spa?: boolean;
 };
 type Reply = { id: string; type: string; error?: string; tabId?: number; result?: HistoryCatalog | HistoryItem[] };
 
@@ -64,11 +64,15 @@ function browser(tabs: Tab[], renderDelay = 0) {
       async remove(id: number) { removed.push(id); },
       async sendMessage(id: number, msg: { type: string; id: string; expand?: boolean }) {
         const tab = get(id);
-        const remoteId = new URL(tab.url).pathname.split('/c/')[1];
+        const remoteId = new URL(tab.url).pathname.match(/\/(?:c|app|chat|chat\/s)\/([\w-]+)$/)?.[1];
         switch (msg.type) {
           case 'READY':
             return { remoteId, state: tab.state ?? 'IDLE', draft: tab.draft ?? 'empty',
               temporary: tab.url.includes('temporary-chat=true'), hasAnswers: !!remoteId };
+          case 'OPEN_HISTORY_LINK':
+            if (!tab.spa) return { ok: false };
+            tab.url = target;
+            return { ok: true };
           case 'TRY_SPA_NEW_CHAT':
             tab.url = home;
             return { ok: true };
@@ -288,4 +292,48 @@ test('invalid remote IDs and existing temporary conversations cannot trigger nav
   assert.equal((await b.request('OPEN_CHATGPT')).type, 'ERROR');
   assert.deepEqual(b.created, []);
   assert.deepEqual(b.navigated, []);
+});
+
+test('history can read rendered answers before the page or composer is ready', async () => {
+  const b = browser([{ id: 5, url: target, status: 'loading', state: 'LOADING' }]);
+  const reply = await b.request('HISTORY_READ');
+  assert.equal(reply.type, 'HISTORY_READ');
+  assert.equal(b.elapsed(), 0);
+  assert.deepEqual(b.navigated, []);
+});
+
+test('history prefers an existing sidebar link without a full page load', async () => {
+  const b = browser([{ id: 5, url: home + 'c/previous', status: 'complete', spa: true }]);
+  assert.equal((await b.request('HISTORY_READ')).type, 'HISTORY_READ');
+  assert.deepEqual(b.navigated, []);
+  assert.equal(b.tabs[0].url, target);
+});
+
+test('other history sources merge open tabs with sidebar links and never navigate an unrelated tab', async () => {
+  for (const [provider, base] of Object.entries({
+    'gemini-web': 'https://gemini.google.com/u/2/app/',
+    'claude-web': 'https://claude.ai/chat/',
+    'deepseek-web': 'https://chat.deepseek.com/a/chat/s/',
+    'doubao-web': 'https://www.doubao.com/chat/',
+    'qianwen-web': 'https://www.qianwen.com/chat/',
+  })) {
+    const item = { remoteId: 'target', title: '相同标题', open: false };
+    const b = browser([
+      { id: 1, url: target, status: 'complete' },
+      { id: 2, url: base + 'other', status: 'complete', draft: 'different', catalog: { items: [item], projects: [] } },
+    ]);
+    const { result } = await b.request('HISTORY_LIST', { provider, grouped: true });
+    assert.ok(result && !Array.isArray(result));
+    assert.equal(result.items.length, 2);
+    assert.deepEqual(result.items[0], item);
+    assert.deepEqual(b.scans, [2]);
+    assert.equal((await b.request('HISTORY_READ', { provider, remoteId: 'target', openOnly: true })).type, 'ERROR');
+    assert.equal((await b.request('HISTORY_READ', { provider, remoteId: 'other' })).type, 'HISTORY_READ');
+    assert.equal((await b.request('HISTORY_READ', { provider, remoteId: 'target' })).type, 'HISTORY_READ');
+    assert.equal(b.tabs.at(-1)?.url, base + 'target');
+    assert.deepEqual(b.navigated, []);
+    assert.deepEqual(b.created, [102]);
+    await new Promise<void>(resolve => setImmediate(resolve)); // cleanup follows the reply
+    assert.deepEqual(b.removed, [102]);
+  }
 });

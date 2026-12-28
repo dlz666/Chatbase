@@ -13,7 +13,13 @@ const sqlite = new Database(dbPath);
 sqlite.pragma('foreign_keys=ON');
 sqlite.pragma('journal_mode=WAL');
 export const db = drizzle(sqlite);
-sqlite.exec(readFileSync(new URL('schema.sql', import.meta.url), 'utf8'));
+sqlite.transaction(() => {
+  const hasTable = sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
+  const migrate = !hasTable.get('web_history') && hasTable.get('chatgpt_history');
+  sqlite.exec(readFileSync(new URL('schema.sql', import.meta.url), 'utf8'));
+  if (migrate) sqlite.exec(`INSERT INTO web_history(provider,remote_id,thread_id,turn_keys,auto_sync)
+    SELECT 'chatgpt-web',remote_id,thread_id,turn_keys,auto_sync FROM chatgpt_history`);
+})();
 
 function ensureColumn(table: string, column: string, def: string): boolean {
   const cols = sqlite.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
@@ -23,6 +29,9 @@ function ensureColumn(table: string, column: string, def: string): boolean {
 }
 
 const MIGRATIONS: [string, string, string][] = [
+  ['threads', 'deepseek_conv_id', 'TEXT'],
+  ['threads', 'doubao_conv_id', 'TEXT'],
+  ['threads', 'qianwen_conv_id', 'TEXT'],
   ['threads', 'chapter_id', 'TEXT REFERENCES chapters ON DELETE SET NULL'],
   ['messages', 'model', 'TEXT'],
   ['messages', 'attachment_names', 'TEXT'],
@@ -183,12 +192,16 @@ export function state() {
   const all = Map.groupBy(messages(), (m) => m.threadId);
   const side = Map.groupBy(sideTurns(), (m) => m.threadId);
   const threads = db
-    .all<ConversationThread & { at: number; gpt: string | null; gemini: string | null; claude: string | null }>(sql`
+    .all<ConversationThread & { at: number; gpt: string | null; gemini: string | null; claude: string | null; deepseek: string | null; doubao: string | null; qianwen: string | null }>(sql`
       SELECT id,title,pinned,course_id courseId,section_id sectionId,coalesce(section_id,chapter_id,course_id) parentId,
-        chatgpt_conv_id gpt,gemini_conv_id gemini,claude_conv_id claude,sync_strategy syncStrategy,updated_at at
+        chatgpt_conv_id gpt,gemini_conv_id gemini,claude_conv_id claude,
+        deepseek_conv_id deepseek,doubao_conv_id doubao,qianwen_conv_id qianwen,sync_strategy syncStrategy,updated_at at
       FROM threads ORDER BY updated_at DESC,rowid DESC`)
-    .map(({ at, gpt, gemini, claude, ...t }): ConversationThread => {
-      const bindings: Record<Provider, string | null> = { 'chatgpt-web': gpt, 'gemini-web': gemini, 'claude-web': claude };
+    .map(({ at, gpt, gemini, claude, deepseek, doubao, qianwen, ...t }): ConversationThread => {
+      const bindings: Record<Provider, string | null> = {
+        'chatgpt-web': gpt, 'gemini-web': gemini, 'claude-web': claude,
+        'deepseek-web': deepseek, 'doubao-web': doubao, 'qianwen-web': qianwen,
+      };
       const originals = (Object.keys(bindings) as Provider[]).flatMap((provider) => {
         const id = bindings[provider];
         return id && /^[\w-]{1,160}$/.test(id) ? [{ provider, url: conversationPrefix[provider] + id }] : [];

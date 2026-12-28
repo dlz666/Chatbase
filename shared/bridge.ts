@@ -1,9 +1,14 @@
-export type Provider = 'chatgpt-web' | 'gemini-web' | 'claude-web';
+export const modelPickerProviders = ['chatgpt-web', 'gemini-web', 'claude-web'] as const;
+export const webProviders = [...modelPickerProviders, 'deepseek-web', 'doubao-web', 'qianwen-web'] as const;
+export type Provider = typeof webProviders[number];
 
 export const conversationPrefix = {
   'chatgpt-web': 'https://chatgpt.com/c/',
   'gemini-web': 'https://gemini.google.com/app/',
   'claude-web': 'https://claude.ai/chat/',
+  'deepseek-web': 'https://chat.deepseek.com/a/chat/s/',
+  'doubao-web': 'https://www.doubao.com/chat/',
+  'qianwen-web': 'https://www.qianwen.com/chat/',
 } as const;
 
 export const MAX_MATERIAL_BYTES = 20 * 1024 * 1024;

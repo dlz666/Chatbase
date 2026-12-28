@@ -1,13 +1,13 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
-import type { WebProviderId } from './components/ModelSelector';
+import { webProviders } from '../../../shared/bridge';
 
-export type SettingsPage = 'general' | 'chat' | 'library' | 'bridge' | 'pi' | 'keys';
+export type SettingsPage = 'general' | 'chat' | 'library' | 'bridge' | 'pi' | 'keys' | 'updates';
 
 export const options = {
   theme: ['dark', 'light', 'system'],
   fontSize: [16, 14, 18, 20],
   chatWidth: [768, 920, 1120],
-  defaultProvider: ['chatgpt-web', 'gemini-web', 'claude-web'] satisfies WebProviderId[],
+  defaultProvider: webProviders,
   sendKey: ['enter', 'ctrl'],
   autoScroll: [true, false],
   temporary: [false, true],

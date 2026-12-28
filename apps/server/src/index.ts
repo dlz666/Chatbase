@@ -1,3 +1,4 @@
+import { modelPickerProviders, webProviders } from '../../../shared/bridge.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
@@ -119,16 +120,21 @@ export const server = createServer(async (req, res) => {
 
     // Bridge & history endpoints
     if (name === 'open_chatgpt') return res.end(JSON.stringify(await openOriginal(input)));
-    if (name === 'chatgpt_history') return res.end(JSON.stringify(await historyList(input?.grouped === true)));
-    if (name === 'import_chatgpt') {
-      const result = await importHistory(input);
+    if (name === 'web_history' || name === 'chatgpt_history') {
+      const provider = name === 'chatgpt_history' ? 'chatgpt-web' : z.enum(webProviders).parse(input?.provider);
+      return res.end(JSON.stringify(await historyList(provider, input?.grouped === true)));
+    }
+    if (name === 'import_history' || name === 'import_chatgpt') {
+      const provider = name === 'import_chatgpt' ? 'chatgpt-web' : z.enum(webProviders).parse(input?.provider);
+      const result = await importHistory({ ...input, provider }, false, (text) =>
+        broadcast({ type: 'HISTORY_PROGRESS', provider, remoteId: input.remoteId, text }));
       if (result?.added || result?.filed || result?.created) broadcast({ type: 'STATE_INVALIDATED', scope: name, id: result.id });
       return res.end(JSON.stringify(result));
     }
     if (name === 'compare') return res.end(JSON.stringify(await compare(input)));
     if (name === 'models' || name === 'list_web_models') {
       const { provider } = z
-        .object({ provider: z.enum(['chatgpt-web', 'gemini-web', 'claude-web']) })
+        .object({ provider: z.enum(modelPickerProviders) })
         .parse(input);
       return res.end(JSON.stringify(await listModels(provider)));
     }
@@ -217,7 +223,7 @@ server.on('upgrade', (req, socket, head) => {
 
 const historyTimer = setInterval(() => {
   if (ui.clients.size) void syncOpenHistory((id) =>
-    broadcast({ type: 'STATE_INVALIDATED', scope: 'import_chatgpt', id })
+    broadcast({ type: 'STATE_INVALIDATED', scope: 'import_history', id })
   ).catch(() => {});
 }, 30000);
 historyTimer.unref();

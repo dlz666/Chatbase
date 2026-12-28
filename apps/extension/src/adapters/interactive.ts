@@ -93,7 +93,8 @@ async function disclosure(el: Element, markdown: Markdown, save: (anchor: string
   }
 }
 
-const skip = 'pre,code,.katex,.katex-display,math,.sr-only,[hidden],[data-testid*="thought"],model-thoughts,' +
+const copyActions = 'copy-button,button[aria-label*="复制"],button[aria-label*="Copy" i],[data-testid*="copy_message"],[data-testid="copy-turn-action-button"]';
+const skip = copyActions + ',' + 'pre,code,.katex,.katex-display,math,.sr-only,[hidden],[data-testid*="thought"],model-thoughts,' +
   '.thoughts-container,[data-message-author-role=user],nav,footer,[role=toolbar],script,style,template';
 const visual = '[data-d-component=card],[data-d-component=grid],[data-d-component=row],' +
   '[data-d-component=slider],[data-d-component=select],[data-d-component=segmented-control],' +
@@ -189,6 +190,7 @@ function panelMarkdown(el: Element, markdown: Markdown) {
       item.replaceChildren(shadow);
     }
   });
+  wrap.querySelectorAll(copyActions).forEach(button => button.remove());
   for (const button of wrap.querySelectorAll('button')) button.replaceWith(...button.childNodes, ' ');
   return markdown(wrap) || (el as HTMLElement).innerText?.trim() || el.getAttribute('aria-label') || '［图示］';
 }

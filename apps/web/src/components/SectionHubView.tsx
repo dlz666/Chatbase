@@ -7,7 +7,6 @@ import { ProviderGlyph } from './Icons';
 import { BoundModelSelector, ModelPickerBundle, WebProviderId } from './ModelSelector';
 import { ProviderPills, SendButton } from './ui';
 
-const PROVIDERS: WebProviderId[] = ['chatgpt-web', 'gemini-web', 'claude-web'];
 
 interface SectionHubViewProps {
   course: CourseNode;
@@ -70,8 +69,8 @@ export function SectionHubView({
             className="w-full resize-none bg-transparent text-[length:var(--chat-font)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none px-1.5 py-1"
           />
           <div className="pt-2 px-1 flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-1">
-              <ProviderPills providers={PROVIDERS} active={provider} onSelect={setProvider} />
+            <div className="inline-flex flex-wrap items-center gap-1">
+              <ProviderPills active={provider} onSelect={setProvider} />
             </div>
             <div className="flex items-center gap-2 ml-auto shrink-0">
               <BoundModelSelector picker={modelPicker} provider={provider} placement="down" align="right" />

@@ -1,3 +1,4 @@
+import { webProviders } from '../../../shared/bridge.ts';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { id, thread } from '../../../shared/tools.ts';
@@ -8,10 +9,13 @@ import { db, messages, sideTurns, addMessage, addSide, saveFigures } from './db.
 import { dispatch, openChatGPT } from './bridge.ts';
 import { loadAttachments, materialIds } from './materials.ts';
 
-const columns = {
+export const columns = {
   'chatgpt-web': sql`chatgpt_conv_id`,
   'gemini-web': sql`gemini_conv_id`,
   'claude-web': sql`claude_conv_id`,
+  'deepseek-web': sql`deepseek_conv_id`,
+  'doubao-web': sql`doubao_conv_id`,
+  'qianwen-web': sql`qianwen_conv_id`,
 };
 const modelStr = z.string().trim().min(1).max(120).optional();
 const levelStr = z.string().trim().min(1).max(60).optional();
@@ -74,7 +78,7 @@ export function migration(history: string, question: string) {
 
 const request = z.object({
   ...thread,
-  provider: z.enum(['chatgpt-web', 'gemini-web', 'claude-web']),
+  provider: z.enum(webProviders),
   model: modelStr,
   thinkingLevel: levelStr,
   content: id,
@@ -270,24 +274,39 @@ export async function send(data: unknown, notify: (event: object) => void) {
   }
 }
 
+const compareSide = request.pick({ provider: true, model: true, thinkingLevel: true });
+const compareRequest = request.pick({ threadId: true, content: true, temporary: true, materialIds: true }).extend({
+  sides: z.tuple([compareSide, compareSide]).optional(),
+  // Keep the previous API shape for clients using the original default pair.
+  chatgptModel: modelStr, geminiModel: modelStr, chatgptThinkingLevel: levelStr, geminiThinkingLevel: levelStr,
+});
+
 export async function compare(data: unknown) {
-  const { threadId, content, temporary, materialIds: ids, chatgptModel, geminiModel, chatgptThinkingLevel, geminiThinkingLevel } = request
-    .omit({ provider: true, model: true, thinkingLevel: true })
-    .extend({ chatgptModel: modelStr, geminiModel: modelStr, chatgptThinkingLevel: levelStr, geminiThinkingLevel: levelStr })
-    .parse(data);
-  binding(threadId, 'chatgpt-web');
+  const input = compareRequest.parse(data);
+  const { threadId, content, temporary, materialIds: ids } = input;
+  const sides: z.infer<typeof compareSide>[] = input.sides ?? [
+    { provider: 'chatgpt-web', model: input.chatgptModel, thinkingLevel: input.chatgptThinkingLevel },
+    { provider: 'gemini-web', model: input.geminiModel, thinkingLevel: input.geminiThinkingLevel },
+  ];
+  if (sides[0].provider === sides[1].provider) throw Error('双端并排需要选择两个不同的平台');
+  binding(threadId, sides[0].provider);
   const attachments = await loadAttachments(threadId, ids);
   const payload = { ...migration(context(threadId), content), attachments };
-  const [a, b] = await Promise.all([
-    dispatch({ provider: 'chatgpt-web', model: chatgptModel, thinkingLevel: chatgptThinkingLevel, temporary, ...payload }),
-    dispatch({ provider: 'gemini-web', model: geminiModel, thinkingLevel: geminiThinkingLevel, ...payload }),
-  ]);
-  return {
-    prompt: content,
-    attachmentNames: payload.attachments?.map((f) => f.name),
-    chatgptReply: a.content || a.widget!.heading,
-    geminiReply: b.content || b.widget!.heading,
-    chatgptModel: a.model ?? joinModel(chatgptModel, chatgptThinkingLevel),
-    geminiModel: b.model ?? joinModel(geminiModel, geminiThinkingLevel),
-  };
+  const results = await Promise.all(sides.map(async ({ provider, model, thinkingLevel }) => {
+    try {
+      const answer = await dispatch({ provider, model, thinkingLevel,
+        temporary: provider === 'chatgpt-web' ? temporary : undefined, ...payload });
+      return { provider, reply: answer.content || answer.widget!.heading, model: answer.model ?? joinModel(model, thinkingLevel) };
+    } catch (err) {
+      return { provider, error: err instanceof Error ? err.message : '网页回复失败' };
+    }
+  }));
+  const [a, b] = results;
+  const meta = { prompt: content, attachmentNames: attachments?.map((f) => f.name) };
+  if (input.sides) {
+    if (a.error && b.error) throw Error('两端均未收到回复。' + [...new Set([a.error, b.error])].join('。'));
+    return { ...meta, sides: results };
+  }
+  if (a.error || b.error) throw Error(a.error || b.error);
+  return { ...meta, chatgptReply: a.reply, geminiReply: b.reply, chatgptModel: a.model, geminiModel: b.model };
 }

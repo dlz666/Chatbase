@@ -1,3 +1,4 @@
+import { webProviders } from '../../../shared/bridge.ts';
 import { readFileSync } from 'node:fs';
 import { WebSocket } from 'ws';
 import { z } from 'zod';
@@ -5,7 +6,9 @@ import { MAX_SNAPSHOTS } from '../../../shared/snapshot.ts';
 import type { Dispatch, Answer, ModelListResult, Provider, HistoryCatalog, HistorySnapshot, DiagramNode } from '../../../shared/bridge.ts';
 
 export const extensionOrigin = 'chrome-extension://mcodlagmiicfeelikikmpbdindimnhhl';
+declare const __CHATBASE_BRIDGE_VERSION__: string;
 const getExpectedVersion = (): string => {
+  if (typeof __CHATBASE_BRIDGE_VERSION__ === 'string') return __CHATBASE_BRIDGE_VERSION__;
   try {
     return JSON.parse(readFileSync(new URL('../../extension/public/manifest.json', import.meta.url), 'utf8')).version;
   } catch {
@@ -113,7 +116,7 @@ const historySnapshot = historyItem.omit({ open: true }).extend({
 
 const modelOptSchema = z.object({ id: z.string().min(1).max(120), label: z.string().min(1).max(120), description: z.string().max(240).optional() });
 const modelListSchema = z.object({
-  provider: z.enum(['chatgpt-web', 'gemini-web', 'claude-web']),
+  provider: z.enum(webProviders),
   current: z.string().max(120).optional(),
   currentThinkingLevel: z.string().max(60).optional(),
   models: z.array(modelOptSchema).max(64),
@@ -170,6 +173,10 @@ export function attach(client: WebSocket, notify: () => void) {
       if (event.type === job.kind) job.finish({ opened: true });
       return;
     }
+    if (job.kind === 'HISTORY_READ' && event.type === 'HISTORY_PROGRESS') {
+      if (typeof event.text === 'string') job.delta?.(event.text.slice(0, 80));
+      return;
+    }
     if (job.kind === 'HISTORY_LIST' || job.kind === 'HISTORY_READ') {
       if (event.type !== job.kind) return;
       const parsed = (job.kind === 'HISTORY_LIST' ? historyCatalog : historySnapshot).safeParse(event.result);
@@ -216,8 +223,8 @@ export const listModels = (provider: Provider) =>
 export const openChatGPT = (remoteId: string) =>
   sendBridgeRequest<{ opened: true }>('OPEN_CHATGPT', { type: 'OPEN_CHATGPT', provider: 'chatgpt-web', remoteId }, 15000, '打开原对话超时，请检查浏览器');
 
-export const listHistory = (options: { watch?: string[]; grouped?: boolean }) =>
-  sendBridgeRequest<HistoryCatalog>('HISTORY_LIST', { type: 'HISTORY_LIST', provider: 'chatgpt-web', ...options }, 15000, '读取对话列表超时');
+export const listHistory = (options: { provider: Provider; watch?: string[]; grouped?: boolean }) =>
+  sendBridgeRequest<HistoryCatalog>('HISTORY_LIST', { type: 'HISTORY_LIST', ...options }, 15000, '读取对话列表超时');
 
-export const readHistory = (remoteId: string, offset: number, openOnly: boolean) =>
-  sendBridgeRequest<HistorySnapshot>('HISTORY_READ', { type: 'HISTORY_READ', provider: 'chatgpt-web', remoteId, offset, openOnly }, 180000, '读取对话超时，请打开原网页后重试');
+export const readHistory = (provider: Provider, remoteId: string, offset: number, openOnly: boolean, progress?: (text: string) => void) =>
+  sendBridgeRequest<HistorySnapshot>('HISTORY_READ', { type: 'HISTORY_READ', provider, remoteId, offset, openOnly, progress: !!progress }, 180000, '读取对话超时，请打开原网页后重试', progress);

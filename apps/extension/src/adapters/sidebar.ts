@@ -23,6 +23,12 @@ const pathOf = (link: HTMLAnchorElement) => {
   return '';
 };
 const inSidebar = (el: Element) => !!el.closest(root) && !el.closest('main, article');
+export function conversationLink(remoteId: string) {
+  if (!/^[\w-]{1,160}$/.test(remoteId)) return;
+  return [...document.querySelectorAll<HTMLAnchorElement>('a[href*="/c/"]')].find((a) =>
+    inSidebar(a) && !a.hasAttribute('download') && (!a.target || a.target === '_self') &&
+    pathOf(a).replace(/\/$/, '').endsWith('/c/' + remoteId));
+}
 const projectRows = () => [...document.querySelectorAll<HTMLElement>(projectRow)].filter(inSidebar);
 const projectScope = (row: Element) => row.closest(container) ?? row.closest('[role="listitem"], li');
 const projectToggle = (row: Element) =>

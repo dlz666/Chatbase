@@ -4,13 +4,13 @@ import { useEffect, useRef, useState } from 'react';
 import { BookOpen, Bot, Check, ChevronDown, Columns2, FileText, FolderOpen, Inbox, Paperclip, Search, Settings, Trash2, Upload, X } from 'lucide-react';
 import { CourseFiles, CourseFolderDialog } from './CourseFolder';
 import { PROVIDER_META, type CourseNode } from '../types/study';
-import { MAX_MATERIAL_BYTES, MAX_MATERIALS, type CourseMaterial } from '../../../../shared/bridge';
+import { webProviders, MAX_MATERIAL_BYTES, MAX_MATERIALS, type CourseMaterial } from '../../../../shared/bridge';
 import { api } from '../api';
 import { ProviderGlyph } from './Icons';
 import type { WebProviderId } from './ModelSelector';
 
 type Mode = WebProviderId | 'dual';
-const modes: Mode[] = ['chatgpt-web', 'gemini-web', 'claude-web', 'dual'];
+const modes: Mode[] = [...webProviders, 'dual'];
 const label = (id: Mode) => id === 'dual' ? '双端并排' : PROVIDER_META[id].shortLabel;
 
 function ModeIcon({ id }: { id: Mode }) {
@@ -66,7 +66,7 @@ export function ModePicker({ value, onChange }: { value: Mode; onChange: (mode: 
         <ChevronDown size={14} className="text-[var(--text-muted)]" />
       </button>
       {open && (
-        <div className={`${popup} left-0 w-44`}>
+        <div className={`${popup} right-0 w-44 max-h-[min(60vh,340px)] overflow-y-auto`}>
           {modes.map((id) => (
             <div key={id}>
               {id === 'dual' && <div className="mx-2 my-1 border-t border-[var(--border-subtle)]" />}

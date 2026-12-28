@@ -9,7 +9,7 @@
     "desktop:dev": "pnpm --filter @chatbase/desktop dev",
     "desktop:pack": "pnpm --filter @chatbase/desktop pack:win",
     "build": "pnpm --filter @chatbase/web --filter @chatbase/server --filter @chatbase/extension --filter chatbase-mcp build && pnpm --filter @chatbase/desktop build -- --skip-web --skip-mcp",
-    "test": "pnpm --filter chatbase-mcp build && node --test apps/extension/test/*.test.ts apps/server/test/*.test.ts packages/mcp-server/test/*.test.ts"
+    "test": "pnpm --filter chatbase-mcp build && node --test apps/desktop/test/*.test.ts apps/extension/test/*.test.ts apps/server/test/*.test.ts packages/mcp-server/test/*.test.ts"
   },
   "dependencies": { "zod": "^4.1.12" },
   "devDependencies": { "typescript": "^5.9.3", "@types/node": "^24", "esbuild": "^0.25.12" },

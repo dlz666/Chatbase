@@ -15,7 +15,6 @@ export interface SideChatContextQuote {
 
 export type RightDrawerTab = 'sidechat' | 'visual';
 
-const SIDE_PROVIDERS: WebProviderId[] = ['chatgpt-web', 'gemini-web'];
 
 interface RightDrawerProps {
   width: number;
@@ -253,7 +252,7 @@ export function RightDrawer({
               />
               <div className="pt-1 px-1 flex items-center justify-between gap-1.5">
                 <div className="flex items-center gap-1">
-                  <ProviderPills providers={SIDE_PROVIDERS} active={provider} onSelect={setProvider} compact />
+                  <ProviderPills active={provider} onSelect={setProvider} compact />
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <BoundModelSelector picker={modelPicker} provider={provider} compact align="right" />

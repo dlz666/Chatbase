@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Check, ChevronDown, Clock3, Download, Folder, FolderOpen, Link2, LoaderCircle, Pin, RefreshCw, Search, X } from 'lucide-react';
 import { historyGroups, projectPlan, toggleHistoryIds, type Course } from '../historyGroups';
-import type { HistoryCatalog, HistoryItem } from '../../../../shared/bridge';
+import { conversationPrefix, webProviders, type HistoryCatalog, type HistoryItem, type Provider } from '../../../../shared/bridge';
+import { PROVIDER_META } from '../types/study';
+import { ProviderGlyph } from './Icons';
 import { api } from '../api';
 
 type Catalog = HistoryCatalog & { projectCourses: Record<string, string | null> };
@@ -12,7 +14,22 @@ type Plan = ReturnType<typeof projectPlan>;
 const iconButton = 'p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40';
 const message = (e: unknown) => e instanceof Error ? e.message : '读取失败，请重试';
 
-export function HistoryDialog({ courses, unfiled, onClose, onOpen }: Props) {
+export function HistoryDialog(props: Props) {
+  const [provider, setProvider] = useState<Provider>(() =>
+    webProviders.find(id => id === localStorage.getItem('chatbase-import-provider')) ?? 'chatgpt-web');
+  // Remount on switch so delayed responses, selections and project mappings never cross platforms.
+  return <PlatformHistory key={provider} {...props} provider={provider} onSwitch={id => {
+    localStorage.setItem('chatbase-import-provider', id);
+    setProvider(id);
+  }} />;
+}
+
+function PlatformHistory({ courses, unfiled, onClose, onOpen, provider, onSwitch }: Props & {
+  provider: Provider; onSwitch: (id: Provider) => void;
+}) {
+  const chatgpt = provider === 'chatgpt-web';
+  const platform = PROVIDER_META[provider].shortLabel;
+  const [destination, setDestination] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   const stopped = useRef(false);
   const [items, setItems] = useState<HistoryItem[]>([]);
@@ -28,6 +45,15 @@ export function HistoryDialog({ courses, unfiled, onClose, onOpen }: Props) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState('');
+  const [progress, setProgress] = useState('');
+  useEffect(() => {
+    const update = (event: Event) => {
+      const { remoteId, text, provider: source } = (event as CustomEvent).detail;
+      if (source === provider && remoteId === running) setProgress(text);
+    };
+    window.addEventListener('chatbase:import-progress', update);
+    return () => window.removeEventListener('chatbase:import-progress', update);
+  }, [running, provider]);
   const [saving, setSaving] = useState('');
   const busy = !!running || loading || !!saving;
 
@@ -35,7 +61,7 @@ export function HistoryDialog({ courses, unfiled, onClose, onOpen }: Props) {
     setLoading(true);
     setError('');
     try {
-      const data = await api<Catalog | HistoryItem[]>('chatgpt_history', { grouped: true });
+      const data = await api<Catalog | HistoryItem[]>('web_history', { provider, grouped: true });
       if (!Array.isArray(data) && data.projects.length && !data.projectCourses)
         throw Error('本地服务尚不支持项目归档，请退出旧版 Chatbase 后重新打开新版。');
       const list = Array.isArray(data) ? data : data.items;
@@ -51,7 +77,7 @@ export function HistoryDialog({ courses, unfiled, onClose, onOpen }: Props) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [provider]);
 
   useEffect(() => {
     const element = dialog.current!;
@@ -83,7 +109,7 @@ export function HistoryDialog({ courses, unfiled, onClose, onOpen }: Props) {
   const planFor = (item: HistoryItem) => item.projectId ? plans.get(item.projectId) : undefined;
   const canFile = (item: HistoryItem) => {
     const plan = planFor(item);
-    return !!item.threadId && unfiledIds.has(item.threadId) && !!plan && plan.courseId !== null;
+    return !!item.threadId && unfiledIds.has(item.threadId) && (plan ? plan.courseId !== null : !!destination);
   };
   const choose = (projectId: string, courseId?: string | null) =>
     setChoices((prev) => new Map(prev).set(projectId, courseId));
@@ -99,7 +125,7 @@ export function HistoryDialog({ courses, unfiled, onClose, onOpen }: Props) {
     setSaving(item.remoteId);
     setError('');
     try {
-      await api('set_history_sync', { threadId: item.threadId, enabled: !item.autoSync });
+      await api('set_history_sync', { provider, threadId: item.threadId, enabled: !item.autoSync });
       update(item.remoteId, { autoSync: !item.autoSync });
     } catch (e) {
       setError(message(e));
@@ -125,6 +151,7 @@ export function HistoryDialog({ courses, unfiled, onClose, onOpen }: Props) {
     if (ids.length > 1) setQuery('');
     for (const { remoteId, plan, move } of jobs) {
       if (stopped.current) break;
+      setProgress('');
       setRunning(remoteId);
       setStatus((p) => ({ ...p, [remoteId]: {} }));
       try {
@@ -132,7 +159,8 @@ export function HistoryDialog({ courses, unfiled, onClose, onOpen }: Props) {
           id: plan.id, title: plan.title,
           courseId: batchCourses.has(plan.id) ? batchCourses.get(plan.id) : plan.courseId,
         };
-        const result = await api<Result>('import_chatgpt', { remoteId, project, fileUnfiled: move });
+        const result = await api<Result>('import_history', { provider, remoteId, project,
+          courseId: project ? undefined : destination || null, fileUnfiled: move });
         if (project && (result.created || result.filed)) {
           batchCourses.set(project.id, result.courseId);
           choose(project.id, result.courseId);
@@ -186,7 +214,7 @@ export function HistoryDialog({ courses, unfiled, onClose, onOpen }: Props) {
           </label>
           {running === remoteId ? (
             <span role="status" className="flex items-center gap-1 text-xs text-[var(--text-muted)]">
-              <LoaderCircle size={15} className="animate-spin" />正在读取对话…
+              <LoaderCircle size={15} className="animate-spin shrink-0" /><span className="max-w-48 truncate" title={progress}>{progress || '正在读取对话…'}</span>
             </span>
           ) :
             <span className="text-xs text-[var(--text-muted)] flex items-center gap-1">
@@ -212,24 +240,35 @@ export function HistoryDialog({ courses, unfiled, onClose, onOpen }: Props) {
     );
   }
   return (
-    <dialog ref={dialog} onCancel={onClose} aria-label="导入 ChatGPT 对话"
+    <dialog ref={dialog} onCancel={onClose} aria-label="导入对话"
       className="m-auto w-[min(568px,94vw)] rounded-2xl bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xl border border-[var(--border-strong)] backdrop:bg-black/55">
       <div className="flex flex-col max-h-[85dvh] text-[13px]">
         <header className="px-5 pt-4 pb-3 flex items-center gap-1">
-          <h2 className="flex-1 text-[15px] font-semibold">导入 ChatGPT 对话</h2>
+          <h2 className="flex-1 text-[15px] font-semibold">导入对话</h2>
           <button type="button" title="刷新列表" disabled={busy} className={iconButton} onClick={refresh}>
             <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
           </button>
           <button type="button" title={running ? '关闭并停止后续导入' : '关闭'} className={iconButton} onClick={onClose}><X size={17} /></button>
         </header>
+        <div role="group" aria-label="导入平台" className="flex mx-5 gap-0.5 mb-3 p-1 rounded-xl bg-[var(--bg-canvas)] overflow-x-auto">
+          {webProviders.map(id => (
+            <button key={id} type="button" aria-pressed={id === provider} disabled={!!running || !!saving}
+              onClick={() => onSwitch(id)}
+              className="inline-flex flex-1 justify-center items-center gap-1.5 px-2 py-1.5 text-[12px] whitespace-nowrap rounded-lg cursor-pointer text-[var(--text-secondary)] hover:text-[var(--text-primary)] aria-pressed:text-[var(--text-primary)] aria-pressed:bg-[var(--bg-active)] aria-pressed:font-medium disabled:cursor-default">
+              <ProviderGlyph provider={id} className="size-3.5 shrink-0" />{PROVIDER_META[id].shortLabel}
+            </button>
+          ))}
+        </div>
         <label className="mx-5 flex items-center gap-2 px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] focus-within:border-[var(--border-strong)]">
           <Search size={15} className="text-[var(--text-muted)]" />
-          <input autoFocus placeholder="搜索项目或对话标题" className="flex-1 min-w-0 outline-none" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input autoFocus placeholder={chatgpt ? '搜索项目或对话标题' : '搜索' + platform + '对话标题'} className="flex-1 min-w-0 outline-none" value={query} onChange={(e) => setQuery(e.target.value)} />
         </label>
         {error && <div role="alert" className="mx-5 mt-3 text-red-400 break-words">{error}</div>}
         <div className="overflow-y-auto overscroll-contain my-2 px-3 min-h-20 max-h-[55dvh]">
           {!groups.length && !error && <p className="py-8 text-center text-[var(--text-secondary)]">
-            {loading ? '正在读取置顶、项目和最近对话…' : query ? '没有匹配的对话' : '请在浏览器中打开 ChatGPT 对话，再刷新列表'}
+            {loading ? '正在读取' + platform + '对话…' : query ? '没有匹配的对话' : <>
+              请在浏览器中<a className="text-[var(--accent-line)] hover:underline" href={new URL(conversationPrefix[provider]).origin} target="_blank" rel="noreferrer">打开 {platform}</a>，登录并展开侧栏后刷新列表
+            </>}
           </p>}
           {groups.map((group, index) => {
             const plan = group.projectId ? plans.get(group.projectId) : undefined;
@@ -277,9 +316,19 @@ export function HistoryDialog({ courses, unfiled, onClose, onOpen }: Props) {
           })}
         </div>
         <footer className="border-t border-[var(--border-subtle)] p-4 space-y-3">
+          {!!courses.length && items.some(item => !item.projectId && (!item.threadId || unfiledIds.has(item.threadId))) &&
+            <label className="flex items-center justify-between gap-3 text-xs text-[var(--text-secondary)]">
+              {chatgpt ? '无项目的对话导入到' : '导入到本地课程'}
+              <select aria-label="导入到本地课程" disabled={busy} value={destination ? 'course:' + destination : ''}
+                onChange={e => { setDestination(e.target.value.slice(7)); setFileUnfiled(false); }}
+                className="w-[39%] max-w-52 truncate rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] text-[var(--text-primary)] px-2 py-1.5 cursor-pointer">
+                <option value="">未归档</option>{courseOptions}
+              </select>
+            </label>}
           <p className="text-xs text-[var(--text-secondary)]">
-            {loading && groups.length ? '正在读取网页分组…' : incomplete ? '部分分组可能未加载，请在 ChatGPT 展开项目后刷新。'
-              : '项目对话按所选课程导入，无项目的对话存入未归档。已归档对话保留原位置。'}
+            {chatgpt ? loading && groups.length ? '正在读取网页分组…' : incomplete ? '部分分组可能未加载，请在 ChatGPT 展开项目后刷新。'
+              : '项目对话按所选课程导入。已归档对话保留原位置。'
+              : '显示网页侧栏已加载的对话和已打开的标签页。找不到时，请打开原对话后刷新。'}
           </p>
           {movable > 0 && <label className="flex items-center gap-2 cursor-pointer text-xs">
             <input type="checkbox" checked={fileUnfiled} disabled={busy} className="accent-[var(--text-primary)]"

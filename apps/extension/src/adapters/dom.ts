@@ -211,19 +211,18 @@ const blobToDataUrl = (blob: Blob) =>
 async function prepareTurnImages(root: HTMLElement) {
   await Promise.all(
     Array.from(root.querySelectorAll<HTMLImageElement>('img')).map(async (img) => {
-      if (img.loading === 'lazy') img.loading = 'eager';
       const src = resolveImgSrc(img);
       if (!src || img.hasAttribute('data-chatbase-inlined') || isTinyIconOrAvatar(img, src)) return;
-      if (!img.complete) {
-        await new Promise<void>((res) => {
-          img.addEventListener('load', () => res(), { once: true });
-          img.addEventListener('error', () => res(), { once: true });
-          setTimeout(res, 3000);
-        });
+      // Ordinary URLs are already usable in Markdown. Do not wait for every
+      // lazy image, especially on background pages where load may never fire.
+      if (!src.startsWith('blob:')) {
+        let url: URL;
+        try { url = new URL(src, location.href); } catch { return; }
+        if (url.protocol !== 'https:' || !/(^|\.)(googleusercontent|ggpht|oaiusercontent)\.com$/i.test(url.hostname)) return;
       }
-      if (!src.startsWith('blob:') && !/googleusercontent\.com|ggpht\.com|oaiusercontent\.com/i.test(src)) return;
       try {
-        const resp = await fetch(src, { credentials: 'include' });
+        if (img.loading === 'lazy') img.loading = 'eager';
+        const resp = await fetch(src, { credentials: 'include', signal: AbortSignal.timeout(5000) });
         if (resp.ok) {
           const blob = await resp.blob();
           if (blob.size > 0 && blob.size < 1_800_000 && blob.type.startsWith('image/')) {
@@ -266,11 +265,13 @@ export interface Site {
   file: string;
   session: RegExp;
   clearDraftOnConflict?: boolean;
+  enterToSend?: boolean;
+  repeatedTestIds?: boolean;
   modelPicker?: ModelPickerConfig;
 }
 
 const LIVE_HOST_RE = /^(chatgpt\.com|gemini\.google\.com|claude\.ai)$/;
-const THOUGHT_OR_USER_RE = 'model-thoughts,.thoughts-container,[data-message-author-role="user"]';
+const THOUGHT_OR_USER_RE = 'model-thoughts,.thoughts-container,.ds-think-content,[data-role="thinking"],[data-message-author-role="user"]';
 
 export function adapter(site: Site) {
   const remoteId = () => location.pathname.match(site.session)?.[1];
@@ -283,7 +284,7 @@ export function adapter(site: Site) {
   function checkReadyState() {
     if (visible('iframe[src*="challenges.cloudflare.com"],#challenge-running,#challenge-stage,.cf-turnstile') || /Just a moment|请稍候/.test(document.title))
       return 'CAPTCHA_REQUIRED';
-    if (visible(site.login) || /\/login\b/.test(location.pathname)) return 'LOGIN_REQUIRED';
+    if (visible(site.login) || /\/(?:login|sign_in|signin)\b/.test(location.pathname)) return 'LOGIN_REQUIRED';
     if (visible(site.stop) || isNetBusy()) return 'STREAMING';
     return visible(site.editor) ? 'IDLE' : 'LOADING';
   }
@@ -308,7 +309,10 @@ export function adapter(site: Site) {
   }
 
   const editorText = (ed: HTMLElement) =>
-    (ed instanceof HTMLTextAreaElement ? ed.value : ed.innerText).replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').trim();
+    (ed instanceof HTMLTextAreaElement ? ed.value : ed.matches('[data-slate-editor]')
+      ? [...ed.querySelectorAll('[data-slate-node=element]')].filter(n => !n.querySelector('[data-slate-node=element]'))
+        .map(n => [...n.querySelectorAll('[data-slate-string]')].map(s => s.textContent).join('')).join('\n')
+      : ed.innerText).replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').trim();
 
   const composerOf = (field: HTMLElement) =>
     field.closest<HTMLElement>('form,input-area-v2,fieldset,[data-testid="chat-input-container"]')
@@ -352,6 +356,11 @@ export function adapter(site: Site) {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, text);
       return fireInput(editor, 'insertText', text);
     }
+    if (editor.hasAttribute('data-slate-editor')) {
+      const start = editor.querySelector('[data-slate-string],[data-slate-zero-width]')?.firstChild;
+      if (start) window.getSelection()?.collapse(start, 0);
+      await sleep(60);
+    }
     if (location.hostname === 'gemini.google.com') {
       focusAndPlaceCaret(editor, true);
       document.execCommand('insertText', false, text);
@@ -369,7 +378,7 @@ export function adapter(site: Site) {
       document.execCommand('insertText', false, text);
       await sleep(140);
     }
-    if (draftState(text) === 'empty' && editor.isConnected) {
+    if (draftState(text) === 'empty' && editor.isConnected && !editor.hasAttribute('data-slate-editor')) {
       editor.innerHTML = '';
       for (const line of text.split('\n')) {
         const p = document.createElement('p');
@@ -445,7 +454,7 @@ export function adapter(site: Site) {
     }
     if (draftState(text) === 'empty') await insertTextIntoEditor(visible(site.editor) ?? editor, text);
     const send = await until(
-      () => { const f = visible(site.editor); return f && confirmed() ? findSendButton(f) : undefined; },
+      () => { const f = visible(site.editor); return f && confirmed() ? findSendButton(f) ?? (site.enterToSend ? f : undefined) : undefined; },
       '网页发送按钮不可用，请检查网页输入框和附件状态',
       files.length ? 30000 : 8000
     );
@@ -455,7 +464,8 @@ export function adapter(site: Site) {
     if (visible(site.stop)) throw Error('网页正在生成回复，未发送');
 
     beforeSend();
-    triggerRealClick(send);
+    if (site.enterToSend && send.matches(site.editor)) dispatchKey(send, 'Enter', 13);
+    else triggerRealClick(send);
     if (LIVE_HOST_RE.test(location.hostname)) {
       await sleep(420);
       if (draftState(text) === 'same' && confirmed() && !isNetBusy() && !visible(site.stop)) {
@@ -476,9 +486,10 @@ export function adapter(site: Site) {
 
   const turnIdentity = (el: HTMLElement): string | HTMLElement =>
     el.getAttribute('data-turn-id') ||
-    el.getAttribute('data-testid') ||
+    (!site.repeatedTestIds && el.getAttribute('data-testid')) ||
     el.getAttribute('data-turn-key') ||
     el.getAttribute('data-message-id') ||
+    (site.repeatedTestIds && el.closest('[data-message-id]')?.getAttribute('data-message-id')) ||
     el.closest('[data-turn-id]')?.getAttribute('data-turn-id') ||
     el.closest('[data-testid^="conversation-turn-"]')?.getAttribute('data-testid') ||
     el.closest('[data-turn-key]')?.getAttribute('data-turn-key') ||
@@ -583,12 +594,16 @@ export function adapter(site: Site) {
       .trim();
   }
 
-  async function userContent(node: HTMLElement) {
-    const bubble = node.querySelector<HTMLElement>('[data-user-message-bubble], [data-message-author-role=user] .whitespace-pre-wrap') ?? node;
+  async function userContent(node: HTMLElement, imagesReady = false) {
+    const bubble = node.querySelector<HTMLElement>('[data-user-message-bubble], [data-message-author-role=user] .whitespace-pre-wrap, .query-text, [data-testid="message_text_content"]') ?? node;
     const copy = bubble.cloneNode(true) as HTMLElement;
     copy.querySelectorAll('button,.sr-only,script,style').forEach((n) => n.remove());
+    if (historySelectors) {
+      copy.querySelectorAll('br').forEach(n => n.replaceWith('\n'));
+      copy.querySelectorAll('p, .query-text-line').forEach(n => n.append('\n'));
+    }
     const text = copy.innerText || copy.textContent || '';
-    await prepareTurnImages(node);
+    if (!imagesReady) await prepareTurnImages(node);
     const images = [...node.querySelectorAll('img')].flatMap((img) => {
       const src = resolveImgSrc(img);
       return isTinyIconOrAvatar(img, src) ? [] : [formatImgMd(img, src)];
@@ -596,9 +611,9 @@ export function adapter(site: Site) {
     return [text.trim(), ...images].filter(Boolean).join('\n\n');
   }
 
-  async function capture(answer: HTMLElement, widgetFrame?: HTMLIFrameElement) {
-    await prepareTurnImages(answer);
-    const bodies = responseBodies(answer, true);
+  async function capture(answer: HTMLElement, widgetFrame?: HTMLIFrameElement, imagesReady = false) {
+    if (!imagesReady) await prepareTurnImages(answer);
+    const bodies = responseBodies(answer, !site.repeatedTestIds);
     const { details, finish } = await captureInteractions(bodies, cleanAndTurndown, extractTexSource, widgetFrame);
     // Opening an explanation can briefly mark the conversation busy, even in an old turn.
     for (let i = 0; i < 12 && isNetBusy() && !visible(site.stop); i++) await sleep(150);
@@ -710,7 +725,7 @@ export function adapter(site: Site) {
       }
 
       const hasFooterDone = site.turnDone ? !!answer.querySelector(site.turnDone) : false;
-      const requiredQuietMs = frame && !html ? 6000 : hasFooterDone ? 900 : isLive ? 9500 : 1500;
+      const requiredQuietMs = frame && !html ? 6000 : hasFooterDone ? 900 : isLive ? 9500 : site.repeatedTestIds ? 3500 : 1500;
       if (!(text || html || svg || frame || answer.querySelector('canvas,[data-d-component=card]')) || stillGenerating || Date.now() - changed < requiredQuietMs) return;
 
       finishing = true;
@@ -739,8 +754,9 @@ export function adapter(site: Site) {
 
   function composerState(text: string) {
     const field = visible(site.editor);
-    return field && location.hostname === 'chatgpt.com' && hasPendingFiles(field) ? 'different' : draftState(text);
+    return field && (location.hostname === 'chatgpt.com' || site.repeatedTestIds) && hasPendingFiles(field) ? 'different' : draftState(text);
   }
 
-  return { draftState: composerState, hasAnswers, trySpaNewChat, temporary, checkReadyState, startNewChat, submitPrompt, observeAssistantResponse, recapture, remoteId, capture, userContent, ...picker };
+  const historySelectors = location.hostname === 'chatgpt.com' ? undefined : { user: site.user, assistant: site.answer, done: site.turnDone };
+  return { historySelectors, prepareImages: prepareTurnImages, draftState: composerState, hasAnswers, trySpaNewChat, temporary, checkReadyState, startNewChat, submitPrompt, observeAssistantResponse, recapture, remoteId, capture, userContent, ...picker };
 }

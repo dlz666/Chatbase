@@ -1,9 +1,15 @@
+import type { UpdateState } from '../../../shared/updates';
 import { useEffect, useState } from 'react';
 import type { ConversationThread, CourseNode } from './types/study';
 import type { CourseMaterial } from '../../../shared/bridge';
 import type { PiMcpStatusInfo, OrganizationPlan } from '../../../shared/pi';
 
 export interface ChatbaseDesktopBridge {
+  updates?: {
+    get(): Promise<UpdateState>;
+    run(action: 'check' | 'install'): Promise<void>;
+    subscribe(callback: (state: UpdateState) => void): () => void;
+  };
   terminal: {
     start(cols: number, rows: number): Promise<string>;
     write(input: string): void;
@@ -79,6 +85,7 @@ export function useKnowledgeBase() {
           const key = event.threadId + (event.side ? '/side' : '/main');
           setStreams((prev) => ({ ...prev, [key]: event.done ? undefined : event }));
         }
+        if (event.type === 'HISTORY_PROGRESS') window.dispatchEvent(new CustomEvent('chatbase:import-progress', { detail: event }));
         if (event.type === 'BRIDGE') setBridgeVersion(event.online ? event.version : null);
         if (event.type === 'MCP_STATUS') setMcpStatus(event.status);
         if (event.type === 'STATE_INVALIDATED') refresh();

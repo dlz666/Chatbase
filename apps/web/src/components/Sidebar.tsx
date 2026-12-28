@@ -399,7 +399,7 @@ export const Sidebar = React.memo(function Sidebar({
         </button>
         <button type="button" className={ROW_BTN} onClick={() => setHistoryOpen(true)}>
           <Download className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)] shrink-0" />
-          <span>导入 ChatGPT 对话</span>
+          <span>导入对话</span>
         </button>
         {historyOpen && <HistoryDialog courses={courses} unfiled={unfiledThreads}
           onClose={() => setHistoryOpen(false)} onOpen={actions.selectThread} />}

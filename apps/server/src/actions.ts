@@ -1,3 +1,4 @@
+import { webProviders } from '../../../shared/bridge.ts';
 import { organizationPlans, proposeOrganization, reviewOrganization } from './organization.ts';
 import { courseFolders } from './courseFolders.ts';
 import { sql } from 'drizzle-orm';
@@ -72,8 +73,8 @@ export function action(name: string, data: unknown): unknown {
     case 'read_material':
       return readMaterial(data);
     case 'set_history_sync': {
-      const { threadId, enabled } = z.object({ ...thread, enabled: z.boolean() }).parse(data);
-      if (!db.run(sql`UPDATE chatgpt_history SET auto_sync=${+enabled} WHERE thread_id=${threadId}`).changes)
+      const { threadId, provider, enabled } = z.object({ ...thread, provider: z.enum(webProviders).default('chatgpt-web'), enabled: z.boolean() }).parse(data);
+      if (!db.run(sql`UPDATE web_history SET auto_sync=${+enabled} WHERE provider=${provider} AND thread_id=${threadId}`).changes)
         throw Error('请先导入此对话');
       return { id: threadId };
     }
@@ -228,7 +229,7 @@ export function action(name: string, data: unknown): unknown {
     }
     case 'adopt': {
       const { threadId, prompt, chosenContent, provider, model, attachmentNames: names } = z
-        .object({ ...thread, prompt: id, attachmentNames, chosenContent: id, provider: z.enum(['chatgpt-web', 'gemini-web', 'merged']), model: z.string().max(120).optional() })
+        .object({ ...thread, prompt: id, attachmentNames, chosenContent: id, provider: z.enum([...webProviders, 'merged']), model: z.string().max(120).optional() })
         .parse(data);
       requireThread(threadId);
       if (isBusy(threadId, false)) throw Error('请等待当前回复完成');

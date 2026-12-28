@@ -1,16 +1,22 @@
 import { defineConfig } from 'vite';
 
-export default defineConfig({
-  build: {
-    target: 'chrome116',
-    rollupOptions: {
-      input: {
-        worker: 'src/worker.ts',
-        content: 'src/content.ts',
-        frame: 'src/frame.ts',
-        'main-world': 'src/main-world.ts',
+// Manifest content scripts are classic scripts. Build them separately from
+// the module worker so shared URL parsing never becomes a static import.
+export default defineConfig(({ mode }) => {
+  const content = mode === 'content';
+  return {
+    build: {
+      target: 'chrome116',
+      emptyOutDir: !content,
+      copyPublicDir: !content,
+      rollupOptions: {
+        input: content ? { content: 'src/content.ts' } : {
+          worker: 'src/worker.ts',
+          frame: 'src/frame.ts',
+          'main-world': 'src/main-world.ts',
+        },
+        output: { entryFileNames: '[name].js', ...(content && { format: 'iife' as const }) },
       },
-      output: { entryFileNames: '[name].js' },
     },
-  },
+  };
 });

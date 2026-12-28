@@ -1,8 +1,10 @@
+import { webCatalog } from './conversations';
 import chatgpt from './adapters/chatgpt.adapter';
 import gemini from './adapters/gemini.adapter';
 import claude from './adapters/claude.adapter';
+import { deepseek, doubao, qianwen } from './adapters/china';
 import { readSidebar, sidebarCatalog } from './adapters/sidebar';
-import { readPageHistory } from './adapters/history';
+import { readPageHistory, openHistoryLink } from './adapters/history';
 import type { Dispatch, Widget } from '../../../shared/bridge';
 
 declare global {
@@ -13,7 +15,15 @@ declare global {
 
 try { window.__CHATBASE_CS_CLEANUP__?.(); } catch { /* ignore */ }
 
-const site = location.hostname === 'chatgpt.com' ? chatgpt : location.hostname === 'claude.ai' ? claude : gemini;
+const sites = {
+  'chatgpt.com': ['chatgpt-web', chatgpt],
+  'gemini.google.com': ['gemini-web', gemini],
+  'claude.ai': ['claude-web', claude],
+  'chat.deepseek.com': ['deepseek-web', deepseek],
+  'www.doubao.com': ['doubao-web', doubao],
+  'www.qianwen.com': ['qianwen-web', qianwen],
+} as const;
+const [provider, site] = sites[location.hostname as keyof typeof sites];
 const isGenericBrand = (s?: string) => !s || /^(chatgpt|gemini|claude)$/i.test(s.trim());
 let busy = false;
 
@@ -30,22 +40,27 @@ function runExclusive(task: () => Promise<unknown>, reply: (res?: unknown) => vo
     return false;
   }
   busy = true;
-  task().then(reply, (e: Error) => reply({ error: e.message })).finally(() => { busy = false; });
+  task().finally(() => { busy = false; }).then(reply, (e: Error) => reply({ error: e.message }));
   return true;
 }
 
-const onMessage = (job: Dispatch & { id: string; type: string; offset?: number; expand?: boolean }, _: chrome.runtime.MessageSender, reply: (res?: unknown) => void) => {
-  if (job.provider !== `${location.hostname.split('.')[0]}-web`) return;
+const onMessage = (job: Dispatch & { id: string; type: string; offset?: number; expand?: boolean; progress?: boolean }, _: chrome.runtime.MessageSender, reply: (res?: unknown) => void) => {
+  if (job.provider !== provider) return;
 
   if (job.type === 'READY') {
     return reply({ state: busy ? 'STREAMING' : site.checkReadyState(), remoteId: site.remoteId(), hasAnswers: site.hasAnswers(), draft: site.draftState(job.text), temporary: site.temporary() });
   }
-  if (job.provider === 'chatgpt-web' && job.type === 'HISTORY_LIST') {
+  if (job.type === 'HISTORY_LIST') {
+    if (provider !== 'chatgpt-web') return reply(webCatalog(provider));
     if (!job.expand || busy) return reply(sidebarCatalog());
     return runExclusive(readSidebar, reply, '侧栏正在读取');
   }
-  if (job.provider === 'chatgpt-web' && job.type === 'HISTORY_READ' && job.remoteId)
-    return runExclusive(() => readPageHistory(chatgpt, job.remoteId!, job.offset ?? 0), reply, '网页正在处理消息');
+  if (job.provider === 'chatgpt-web' && job.type === 'OPEN_HISTORY_LINK' && job.remoteId)
+    return runExclusive(() => openHistoryLink(chatgpt, job.remoteId!), reply, '网页正在处理消息');
+  if (job.type === 'HISTORY_READ' && job.remoteId)
+    return runExclusive(() => readPageHistory(site, job.remoteId!, job.offset ?? 0, job.progress
+      ? (text) => { void chrome.runtime.sendMessage({ type: 'HISTORY_PROGRESS', id: job.id, text }).catch(() => {}); }
+      : undefined, provider), reply, '网页正在处理消息');
   if (job.type === 'TRY_SPA_NEW_CHAT') {
     if (busy) return reply({ ok: false });
     site.trySpaNewChat(1600).then((ok) => reply({ ok }), () => reply({ ok: false }));

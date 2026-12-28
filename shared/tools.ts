@@ -1,9 +1,10 @@
+import { modelPickerProviders, webProviders } from './bridge.ts';
 import { z } from 'zod';
 
 export const id = z.string().trim().min(1);
 export const thread = { threadId: id };
 const message = { ...thread, messageId: id };
-const webProvider = z.enum(['chatgpt-web', 'gemini-web', 'claude-web']);
+const webProvider = z.enum(webProviders);
 
 export const tools = {
   list_course_tree: {
@@ -117,11 +118,11 @@ export const tools = {
   },
   list_web_models: {
     description: '读取已连接网页桥接中指定网页端 AI（ChatGPT / Gemini / Claude）当前可用的模型与思考等级列表。',
-    inputSchema: z.object({ provider: webProvider }),
+    inputSchema: z.object({ provider: z.enum(modelPickerProviders) }),
   },
   ask_web_ai: {
     description:
-      '通过网页桥接向指定网页端 AI（ChatGPT / Gemini / Claude）发送问题并写入目标对话，等待完整回复（含图片、交互图或解析）后返回最新助手消息。',
+      '通过网页桥接向指定网页端 AI（ChatGPT / Gemini / Claude / DeepSeek / 豆包 / 千问）发送问题并写入目标对话，等待完整回复后返回最新助手消息。DeepSeek、豆包和千问沿用网页设置，请省略 model 和 thinkingLevel。',
     inputSchema: z.object({
       ...thread,
       provider: webProvider,

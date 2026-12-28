@@ -1,3 +1,4 @@
+import { registerUpdates } from './updates';
 import { registerTerminal } from './terminal';
 import {
   app,
@@ -372,6 +373,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
+    registerUpdates(() => mainWindow, () => uiUrl);
     try {
       await ensureServerRunning();
       createWindow();

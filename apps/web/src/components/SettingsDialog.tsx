@@ -1,5 +1,6 @@
+import { UpdateSettings } from './UpdateSettings';
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { Check, FolderOpen, Keyboard, MessageSquare, Search, Settings, Terminal, Wifi, X } from 'lucide-react';
+import { Check, Download, FolderOpen, Keyboard, MessageSquare, Search, Settings, Terminal, Wifi, X } from 'lucide-react';
 import { PROVIDER_META } from '../types/study';
 import { options, usePreferences, type SettingsPage } from '../preferences';
 import { LibraryPanel } from './LibrarySettings';
@@ -18,6 +19,7 @@ const pages = {
   bridge: { title: '网页桥接', icon: Wifi },
   pi: { title: 'Pi 与 MCP', icon: Terminal },
   keys: { title: '快捷键', icon: Keyboard },
+  updates: { title: '关于与更新', icon: Download },
 };
 const pageIds = Object.keys(pages) as SettingsPage[];
 
@@ -129,7 +131,7 @@ export function SettingsDialog({ page, bridgeVersion, resetPanels, ...mcp }: Pro
           {reset ? '已恢复' : '恢复默认'}</button></Row>],
     ],
     chat: [
-      ['新对话默认平台 新聊天 模型 ChatGPT Gemini Claude', <Choice title="新对话默认平台" note="已有对话优先沿用上次回复的平台。"
+      ['新对话默认平台 新聊天 模型 ChatGPT Gemini Claude DeepSeek 豆包 千问 Qwen', <Choice title="新对话默认平台" note="已有对话优先沿用上次回复的平台。"
         values={options.defaultProvider} value={prefs.defaultProvider} change={(v) => update('defaultProvider', v)}
         label={(v) => PROVIDER_META[v].shortLabel} />],
       ['发送快捷键 发送键 回车 换行 Ctrl Enter Shift', <Choice title="发送快捷键"
@@ -163,6 +165,7 @@ export function SettingsDialog({ page, bridgeVersion, resetPanels, ...mcp }: Pro
         change={(v) => update('terminalFont', v)} label={(v) => v + ' px'} />] as [string, ReactNode]] : []),
       ['知识库 管理 整理方案 注册 手动配置 可用工具 本地 Agent', <McpSettings {...mcp} />],
     ],
+    updates: [['检查更新 下载 安装 版本 GitHub Release 扩展', <UpdateSettings bridgeVersion={bridgeVersion} />]],
     keys: [['键盘 快捷键 搜索 发送 侧边栏 Side chat 终端 shortcuts', <Shortcuts />]],
   };
   const matches = (id: SettingsPage, tags: string) => q
