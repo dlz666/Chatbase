@@ -3,6 +3,7 @@ import { ChevronDown, ExternalLink, Layers, MessageSquarePlus, PanelLeft, Plus, 
 import { PROVIDER_META } from './types/study';
 import { useKnowledgeBase } from './api';
 import { ConversationView } from './components/ConversationView';
+import { CourseHubView } from './components/CourseHubView';
 import { HierarchyDialog, HierarchyModalConfig } from './components/HierarchyDialog';
 import { usePreferences } from './preferences';
 import { SettingsDialog } from './components/SettingsDialog';
@@ -12,7 +13,7 @@ import { menuNode, nodeMenu, type ShowNodeMenu } from './components/nodeMenu';
 import { useModelPicker, WebProviderId } from './components/ModelSelector';
 import { RightDrawer, RightDrawerTab, SideChatContextQuote } from './components/RightDrawer';
 import { SectionHubView } from './components/SectionHubView';
-import { Sidebar, SidebarActions } from './components/Sidebar';
+import { Sidebar, type SidebarActions, type ViewMode } from './components/Sidebar';
 import type { AIProviderId, ConversationThread } from './types/study';
 const PiTerminal = React.lazy(() => import('./components/PiTerminal'));
 
@@ -78,12 +79,11 @@ export function App() {
   const modelPicker = useModelPicker();
 
   const { loaded, courses, threads, materials = [], run, streams, mcpStatus, plans, online, bridgeVersion, error, setError } = useKnowledgeBase();
-  const [activeCourseId, setActiveCourseId] = useState<string | null>(null);
   const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(
     () => localStorage.getItem('chatbase-thread')
   );
-  const [viewMode, setViewMode] = useState<'thread' | 'section'>('thread');
+  const [viewMode, setViewMode] = useState<ViewMode>('thread');
   const [siblingDropdownOpen, setSiblingDropdownOpen] = useState(false);
   const [sideChatOpen, setSideChatOpen] = useState(false);
   const [terminalState, setTerminalState] = useState<'closed' | 'open' | 'hidden'>('closed');
@@ -114,10 +114,10 @@ export function App() {
   useEffect(() => {
     if (!activeThread) return;
     localStorage.setItem('chatbase-thread', activeThread.id);
-    if (activeThread.courseId) setActiveCourseId(activeThread.courseId);
-  }, [activeThread?.id, activeThread?.courseId]);
+  }, [activeThread?.id]);
 
   const activeLocation = useMemo(() => {
+    if (viewMode === 'courses') return null;
     const targetSecId = viewMode === 'section' ? activeSectionId : activeThread?.sectionId;
     for (const c of courses) {
       for (const ch of c.chapters) {
@@ -149,7 +149,7 @@ export function App() {
     return () => window.removeEventListener('resize', resize);
   }, []);
   const drawerWidth = Math.min(rightPanel.width, Math.max(320, viewport - 480));
-  const compact = rightDrawerOpen && viewport - leftPanel.width - drawerWidth < 480;
+  const compact = viewport - leftPanel.width < 400 || (rightDrawerOpen && viewport - leftPanel.width - drawerWidth < 480);
   const sidebarVisible = compact ? showOverlay : sidebarOpen;
   useEffect(() => setShowOverlay(false), [compact, activeThreadId, viewMode]);
 
@@ -173,7 +173,7 @@ export function App() {
         if (compact) setShowOverlay(true);
         else setSidebarOpen(true);
         setSearchRequest((n) => n + 1);
-      } else if (key === 's' && e.shiftKey) {
+      } else if (key === 's' && e.shiftKey && viewMode === 'thread' && activeThreadId) {
         e.preventDefault();
         setSideChatOpen((v) => {
           const next = !v;
@@ -184,12 +184,12 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [compact, hierarchyModal, openSettings]);
+  }, [compact, hierarchyModal, openSettings, viewMode, activeThreadId]);
 
-  const selectSection = useCallback((courseId: string, sectionId: string) => {
-    setActiveCourseId(courseId);
+  const browseCourses = useCallback((sectionId: string | null) => {
     setActiveSectionId(sectionId);
-    setViewMode('section');
+    setViewMode(sectionId ? 'section' : 'courses');
+    setShowOverlay(false);
     setSiblingDropdownOpen(false);
     setPinnedWidgetId(null);
     setSideChatOpen(false);
@@ -201,8 +201,6 @@ export function App() {
       const target = threads.find((t) => t.id === id);
       if (!target) return;
       setActiveThreadId(id);
-      if (target.courseId) setActiveCourseId(target.courseId);
-      if (target.sectionId) setActiveSectionId(target.sectionId);
       setViewMode('thread');
       setSiblingDropdownOpen(false);
       setPinnedWidgetId(null);
@@ -226,7 +224,8 @@ export function App() {
 
   const sidebarActions = useMemo<SidebarActions>(
     () => ({
-      selectSection,
+      showCourses: () => browseCourses(null),
+      selectSection: browseCourses,
       selectThread,
       newQuickChat: async (parentId = null) => {
         const res = await run('create_thread', { parentId, title: '新聊天' });
@@ -246,12 +245,11 @@ export function App() {
           onConfirm: async ({ name, code, desc }) => {
             const input = { level, parentId, id: item?.id, title: name, code, description: desc };
             if (!item && level !== 'section') {
-              const created = await run<{ courseId: string; sectionId: string }>('create_folder', input);
-              if (created) selectSection(created.courseId, created.sectionId);
+              const created = await run<{ sectionId: string }>('create_folder', input);
+              if (created) browseCourses(created.sectionId);
             } else {
               const result = await run('create_or_update_hierarchy', input);
-              const course = courses.find((c) => c.chapters.some((ch) => ch.id === parentId));
-              if (!item && result && course) selectSection(course.id, result.id);
+              if (!item && result) browseCourses(result.id);
             }
           },
         });
@@ -286,7 +284,7 @@ export function App() {
         else setSidebarOpen(false);
       },
     }),
-    [selectSection, selectThread, run, courses, activeThreadId, threads, bridgeVersion, compact]
+    [browseCourses, selectThread, run, activeThreadId, threads, bridgeVersion, compact]
   );
 
   type Question = { content: string; provider: AIProviderId; model?: string; thinkingLevel?: string; materialIds?: string[]; quote?: SideChatContextQuote | null };
@@ -356,7 +354,6 @@ export function App() {
           onStartResize={leftPanel.startResize}
           onResetWidth={leftPanel.resetWidth}
           courses={courses}
-          activeCourseId={activeCourseId}
           threads={threads}
           activeSectionId={activeSectionId}
           activeThreadId={activeThreadId}
@@ -377,12 +374,14 @@ export function App() {
               </button>
             )}
 
-            {viewMode === 'thread' && activeThread && activeLocation ? (
+            {viewMode === 'courses' ? (
+              <span className="text-[14px] text-[var(--text-secondary)] font-medium truncate">课程空间</span>
+            ) : viewMode === 'thread' && activeThread && activeLocation ? (
               <div className="flex items-center gap-1.5 flex-1 min-w-0 text-[14px]">
                 <button
                   type="button"
                   onContextMenu={(e) => openNodeMenu(e, { kind: 'section', ...activeLocation })}
-                  onClick={() => selectSection(activeLocation.course.id, activeLocation.section.id)}
+                  onClick={() => browseCourses(activeLocation.section.id)}
                   className="app-no-drag text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors truncate max-w-[45%] min-w-0 cursor-pointer"
                   title="查看本小节下的全部对话"
                 >
@@ -424,7 +423,7 @@ export function App() {
                         </button>
                       ))}
                       <div className="pt-1 mt-1 border-t border-[var(--border-subtle)]">
-                        <button type="button" onClick={() => selectSection(activeLocation.course.id, activeLocation.section.id)} className="w-full px-2.5 py-1.5 rounded-lg text-left flex items-center gap-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
+                        <button type="button" onClick={() => browseCourses(activeLocation.section.id)} className="w-full px-2.5 py-1.5 rounded-lg text-left flex items-center gap-1.5 text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer">
                           <Plus className="w-3.5 h-3.5" />在本节新建对话...
                         </button>
                       </div>
@@ -512,7 +511,9 @@ export function App() {
         </header>
 
         <div className="flex-1 min-h-0 overflow-hidden">
-          {viewMode === 'section' && activeLocation ? (
+          {viewMode === 'courses' ? (
+            <CourseHubView courses={courses} threads={threads} actions={sidebarActions} openMenu={openNodeMenu} />
+          ) : viewMode === 'section' && activeLocation ? (
             <SectionHubView
               course={activeLocation.course}
               chapter={activeLocation.chapter}

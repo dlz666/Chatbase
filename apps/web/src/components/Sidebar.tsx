@@ -30,8 +30,11 @@ export type ContextMenuTarget =
   | { kind: 'section'; course: CourseNode; chapter: ChapterNode; section: SectionNode }
   | { kind: 'thread'; thread: ConversationThread };
 
+export type ViewMode = 'thread' | 'section' | 'courses';
+
 export interface SidebarActions {
-  selectSection: (courseId: string, sectionId: string) => void;
+  showCourses: () => void;
+  selectSection: (sectionId: string) => void;
   selectThread: (threadId: string) => void;
   newQuickChat: (parentId?: string | null) => void;
   pin: (kind: 'thread' | 'section', id: string) => void;
@@ -55,11 +58,10 @@ interface SidebarProps {
   onStartResize: (e: React.MouseEvent) => void;
   onResetWidth: () => void;
   courses: CourseNode[];
-  activeCourseId: string | null;
   threads: ConversationThread[];
   activeSectionId: string | null;
   activeThreadId: string | null;
-  viewMode: 'thread' | 'section';
+  viewMode: ViewMode;
   actions: SidebarActions;
 }
 
@@ -78,7 +80,6 @@ export const Sidebar = React.memo(function Sidebar({
   openMenu,
   menuId,
   pendingPlans,
-  activeCourseId,
   threads,
   activeSectionId,
   activeThreadId,
@@ -160,30 +161,25 @@ export const Sidebar = React.memo(function Sidebar({
   const unfiledThreads = children(null);
   const visibleUnfiled = unfiledThreads.filter(matchesThread);
 
-  const { pinnedSections, allChaptersFlat, allSectionsFlat } = useMemo(() => {
+  const { pinnedSections, allSectionsFlat } = useMemo(() => {
     const pinned: { course: CourseNode; chapter: ChapterNode; section: SectionNode }[] = [];
-    const chFlat: { course: CourseNode; chapter: ChapterNode }[] = [];
     const secFlat: { course: CourseNode; chapter: ChapterNode; section: SectionNode }[] = [];
     for (const course of courses) {
       for (const chapter of course.chapters) {
-        chFlat.push({ course, chapter });
         for (const section of chapter.sections) {
           secFlat.push({ course, chapter, section });
           if (section.pinned) pinned.push({ course, chapter, section });
         }
       }
     }
-    return { pinnedSections: pinned, allChaptersFlat: chFlat, allSectionsFlat: secFlat };
+    return { pinnedSections: pinned, allSectionsFlat: secFlat };
   }, [courses]);
 
   const current = viewMode === 'thread' ? threads.find((t) => t.id === activeThreadId) : undefined;
-  const currentChapter = current?.courseId && current.parentId !== current.courseId
-    ? allChaptersFlat.find(({ chapter }) =>
-        chapter.id === current.parentId || chapter.sections.some((s) => s.id === current.parentId)
-      )?.chapter.id
-    : undefined;
-  const currentCourse = current?.courseId;
-  const currentSection = current?.sectionId;
+  const currentSection = viewMode === 'section' ? activeSectionId : current?.sectionId;
+  const location = currentSection ? allSectionsFlat.find(({ section }) => section.id === currentSection) : undefined;
+  const currentCourse = location?.course.id ?? current?.courseId;
+  const currentChapter = location?.chapter.id ?? (current?.parentId !== currentCourse ? current?.parentId : null);
   useEffect(() => {
     if (currentCourse) setCollapsedCourses((p) => p[currentCourse] ? { ...p, [currentCourse]: false } : p);
     if (currentChapter) setCollapsedChapters((p) => p[currentChapter] ? { ...p, [currentChapter]: false } : p);
@@ -273,7 +269,7 @@ export const Sidebar = React.memo(function Sidebar({
               const nextExpanded = selected ? !expanded : true;
               if (q) setSearchCollapsed(section.id, !nextExpanded);
               else setExpandedSections((p) => ({ ...p, [section.id]: nextExpanded }));
-              actions.selectSection(course.id, section.id);
+              actions.selectSection(section.id);
             }}
             className="flex-1 min-w-0 flex items-center gap-2.5 pl-4 py-[9px] text-left cursor-pointer"
           >
@@ -305,10 +301,8 @@ export const Sidebar = React.memo(function Sidebar({
     );
   };
 
-  const activeCourse = courses.find((c) => c.id === activeCourseId) ?? courses[0];
-
   return (
-    <aside style={{ width: `${width}px` }} className="relative shrink-0 h-full bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)] flex flex-col select-none">
+    <aside style={{ width: `${width}px` }} className="relative shrink-0 max-w-[90vw] h-full bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)] flex flex-col select-none">
       <ResizeHandle edge="right" onMouseDown={onStartResize} onDoubleClick={onResetWidth} />
 
       <div className="h-12 px-3 flex items-center justify-between shrink-0 relative app-drag">
@@ -385,17 +379,12 @@ export const Sidebar = React.memo(function Sidebar({
         </button>
         <button
           type="button"
-          onClick={() => {
-            if (!activeCourse) return actions.editFolder('course');
-            const sections = activeCourse.chapters.flatMap(ch => ch.sections);
-            const sec = sections.find(s => s.id === activeSectionId) ?? sections[0];
-            if (sec) actions.selectSection(activeCourse.id, sec.id);
-            else actions.editFolder('chapter', activeCourse.id);
-          }}
-          className={ROW_BTN}
+          onClick={actions.showCourses}
+          aria-current={viewMode === 'courses' ? 'page' : undefined}
+          className={ROW_BTN + ' aria-[current=page]:bg-[var(--bg-sidebar-active)] aria-[current=page]:text-[var(--text-primary)]'}
         >
           <Layers className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)] shrink-0" />
-          <span>{activeCourse ? '课程空间' : '新建课程'}</span>
+          <span>课程空间</span>
         </button>
         <button type="button" className={ROW_BTN} onClick={() => setHistoryOpen(true)}>
           <Download className="w-[17px] h-[17px] stroke-[1.65] text-[var(--text-secondary)] shrink-0" />
