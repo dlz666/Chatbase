@@ -2,6 +2,7 @@ import type { Answer, HistorySnapshot, Provider } from '../../../../shared/bridg
 
 import { sidebarCatalog, conversationLink } from './sidebar';
 import { webCatalog } from '../conversations';
+import { timelineSelector, walkTimeline, type ReadOptions } from './virtual-history';
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
@@ -15,7 +16,7 @@ type Reader = {
   historySelectors?: Selectors;
   remoteId: () => string | undefined;
   temporary: () => boolean;
-  checkReadyState: () => string;
+  checkReadyState: (historySwitch?: boolean) => string;
   prepareImages?: (node: HTMLElement) => Promise<void>;
   capture: (node: HTMLElement, widgetFrame?: HTMLIFrameElement, imagesReady?: boolean) => Promise<Answer>;
   userContent: (node: HTMLElement, imagesReady?: boolean) => Promise<string>;
@@ -56,11 +57,20 @@ export function lastChatGPTTurn() {
 
 // Let ChatGPT's router reuse the existing page and cache. Never read the previous
 // turn under a new URL, even while React is replacing the conversation.
-export async function openHistoryLink(site: Reader & { draftState: (text: string) => string }, remoteId: string) {
+let departing: HTMLElement[] = [];
+export async function openHistoryLink(site: Reader & { discardHistoryDraft: () => Promise<void> }, remoteId: string, fromUrl: string) {
+  if (!/^[\w-]{1,160}$/.test(remoteId)) throw Error('原网页地址无效');
+  if (site.remoteId() === remoteId) return { ok: true };
+  if (location.href !== fromUrl || site.temporary()) throw Error('ChatGPT 网页已切换，请重试');
+  const state = site.checkReadyState(true);
+  if (state === 'STREAMING') throw Error('网页仍在生成回复，请稍后重试');
+  if (state !== 'IDLE' && state !== 'LOADING') throw Error(state);
+  await site.discardHistoryDraft();
+  if (location.href !== fromUrl || site.temporary()) throw Error('ChatGPT 网页已切换，请重试');
   const link = conversationLink(remoteId);
-  if (!link || site.temporary() || site.draftState('') !== 'empty' || site.checkReadyState() !== 'IDLE') return { ok: false };
+  if (!link) return { ok: false };
   const previous = nodes();
-  const before = location.href;
+  departing = previous;
   link.click();
   const detached = () => site.remoteId() === remoteId && previous.every((n) => !n.isConnected);
   if (!detached()) await new Promise<void>((resolve) => {
@@ -69,7 +79,9 @@ export async function openHistoryLink(site: Reader & { draftState: (text: string
     function finish() { observer.disconnect(); clearTimeout(timer); resolve(); }
     observer.observe(document.documentElement, { childList: true, subtree: true });
   });
-  return { ok: detached(), changed: before !== location.href };
+  const ok = detached();
+  if (ok || location.href === fromUrl) departing = [];
+  return { ok };
 }
 
 function fingerprint(node: HTMLElement) {
@@ -115,10 +127,83 @@ function pendingReason(rows: HTMLElement[], offset: number, selectors?: Selector
     return '原网页尚未加载完整历史';
 }
 
-export async function readPageHistory(site: Reader, remoteId: string, offset: number, report?: (text: string) => void, provider: Provider = 'chatgpt-web'): Promise<HistorySnapshot | { pending: string }> {
+function historyTitle(remoteId: string, provider: Provider, turns: HistorySnapshot['turns']) {
+  const link = provider === 'chatgpt-web' ? conversationLink(remoteId) : undefined;
+  const title = (provider !== 'chatgpt-web' ? webCatalog(provider).items.find(i => i.remoteId === remoteId)?.title :
+    normalize(link?.getAttribute('aria-label') || link?.textContent || '').slice(0, 512)) ||
+    document.title.replace(/^ChatGPT\s*[-–—|]\s*|\s*[-–—|]\s*ChatGPT$/i, '').trim().slice(0, 512);
+  return title && !/^(ChatGPT|Gemini|Google Gemini|Claude|DeepSeek|豆包|千问)$/i.test(title) ? title : turns[0]?.question.slice(0, 40) ?? '';
+}
+
+function virtualPair(row: HTMLElement, followed: boolean) {
+  const visible = (selector: string) => [...row.querySelectorAll<HTMLElement>(selector)]
+    .filter(n => !n.closest('[hidden],[aria-hidden=true],.sr-only,[data-testid*="thought"],[data-role=thinking]'));
+  const prompt = visible(user)[0];
+  const state = row.querySelector('[data-talvt-turn-state]')?.getAttribute('data-talvt-turn-state');
+  if (!prompt || (state && state !== 'complete') || row.querySelector(loading)) return;
+  const final = visible('[data-final-response]')[0] ??
+    visible('[data-chatgpt-assistant-response],[data-message-author-role=assistant]')
+      .find(n => !n.closest('[data-transcript-key*="reasoning"]') && n.querySelector('[data-response-body],.markdown'));
+  if (final) return { prompt, response: final };
+  // Some interrupted turns have only a short, visible assistant message followed
+  // by the next prompt. Never take hidden reasoning or an unfinished last turn.
+  if (state === 'complete' && followed) {
+    const publicReplies = visible('[data-turn-transcript] [data-markdown-text-style="assistant-message"]')
+      .filter(n => n.getClientRects().length && getComputedStyle(n).visibility === 'visible' && !n.closest('[inert],[aria-expanded=false]'));
+    if (publicReplies.length === 1) return { prompt, response: publicReplies[0] };
+  }
+}
+
+// An empty rich-card container can coexist with a separate Markdown body.
+// Restrict the fallback to explicit response text, never a whole turn or toolbar.
+async function captureHistoryAnswer(site: Reader, response: HTMLElement, imagesReady = false) {
+  const answer = await site.capture(response, undefined, imagesReady);
+  if (answer.content.trim() || answer.widget || site.historySelectors) return answer;
+  const body = [...response.querySelectorAll<HTMLElement>('[data-markdown-text-style=assistant-message],.markdown,[data-dil-response]')]
+    .find(n => n.textContent?.trim() && n.getClientRects().length &&
+      !n.closest('[hidden],[aria-hidden=true],.sr-only,[data-testid*="thought"],[data-role=thinking],[role=toolbar],button'));
+  return body ? site.capture(body, undefined, true) : answer;
+}
+
+async function readTimeline(site: Reader, host: HTMLElement, remoteId: string, offset: number, options: ReadOptions, report?: (text: string) => void) {
+  let full = false;
+  const result = await walkTimeline(host, options, () => ready(site, remoteId), async (node, index, followed) => {
+    const pair = virtualPair(node, followed);
+    if (!pair) return { pending: '问答尚未显示完整' };
+    const { prompt, response } = pair;
+    const key = fingerprint(prompt) + ':' + fingerprint(response);
+    if (index < offset && !full && (!options.expectedKeys || key === options.expectedKeys[index])) return { key };
+    const before = response.textContent;
+    const question = await site.userContent(prompt);
+    if (!question.trim() || /!\[[^\]]*\]\(blob:/.test(question)) return { pending: '提问文字或图片尚未加载完成' };
+    const answer = await captureHistoryAnswer(site, response);
+    if (!answer.content.trim() && !answer.widget) return { pending: '回答正文尚未显示' };
+    if (!prompt.isConnected || !response.isConnected || response.textContent !== before ||
+        node.querySelector(loading) || key !== fingerprint(prompt) + ':' + fingerprint(response)) return { pending: '内容正在变化' };
+    if (index === 0 && offset && !options.openOnly && options.expectedKeys?.length === offset && key !== options.expectedKeys[0])
+      full = true;
+    if (index < offset && !full) return { key };
+    return { key, pair: { question, answer } };
+  }, report);
+  if ('pending' in result) return result;
+  if (!result.keys.length || (!full && result.keys.length < offset)) return { pending: '原网页尚未加载完整历史' };
+  return { remoteId, title: historyTitle(remoteId, 'chatgpt-web', result.turns), ...result, ...(full ? { full: true } : {}) };
+}
+
+export async function readPageHistory(site: Reader, remoteId: string, offset: number, report?: (text: string) => void, provider: Provider = 'chatgpt-web', options: ReadOptions = {}): Promise<HistorySnapshot | { pending: string; needsRender?: boolean; emptyTurn?: number }> {
   const changing = { pending: '网页问答仍在更新' };
   if (!ready(site, remoteId)) return changing;
+  if (departing.length) {
+    if (departing.some(node => node.isConnected)) return { pending: '正在等待上一条对话退出' };
+    departing = [];
+  }
   const selectors = site.historySelectors;
+  const virtual = provider === 'chatgpt-web' && document.querySelector<HTMLElement>('main [data-virtualized-turn]');
+  if (virtual) {
+    const host = virtual.closest<HTMLElement>(timelineSelector);
+    if (!host) return { pending: '正在定位对话滚动区域' };
+    return readTimeline(site, host, remoteId, offset, options, report);
+  }
   const initial = nodes(selectors);
   const pending = pendingReason(initial, offset, selectors);
   if (pending) return { pending };
@@ -132,10 +217,6 @@ export async function readPageHistory(site: Reader, remoteId: string, offset: nu
   const rows = nodes(selectors);
   if (rows.length !== initial.length || rows.some((el, i) => el !== initial[i] || el.textContent !== text[i]) ||
       pendingReason(rows, offset, selectors)) return changing;
-  const link = selectors ? undefined : conversationLink(remoteId);
-  const title = (selectors ? webCatalog(provider).items.find(i => i.remoteId === remoteId)?.title :
-    normalize(link?.getAttribute('aria-label') || link?.textContent || '').slice(0, 512)) ||
-    document.title.replace(/^ChatGPT\s*[-–—|]\s*|\s*[-–—|]\s*ChatGPT$/i, '').trim().slice(0, 512);
   const keys: string[] = [], turns: HistorySnapshot['turns'] = [];
   // Prefetch images across several turns without concurrently toggling live cards.
   const images = rows.slice(offset * 2).filter((node) => node.querySelector('img'));
@@ -159,12 +240,15 @@ export async function readPageHistory(site: Reader, remoteId: string, offset: nu
     }
     const question = await site.userContent(prompt, !!site.prepareImages);
     if (!question.trim() || /!\[[^\]]*\]\(blob:/.test(question)) return { pending: '提问文字或图片尚未加载完成' };
-    const answer = await site.capture(response, undefined, !!site.prepareImages);
-    if (!answer.content.trim() && !answer.widget) return { pending: '回答内容尚未加载完成' };
+    const answer = await captureHistoryAnswer(site, response, !!site.prepareImages);
+    if (!answer.content.trim() && !answer.widget) {
+      if (provider !== 'chatgpt-web') return { pending: '回答内容尚未加载完成' };
+      return { pending: '第 ' + (i / 2 + 1) + ' 轮回答正文尚未显示', emptyTurn: i / 2 + 1, needsRender: document.hidden };
+    }
     turns.push({ question, answer });
   }
   if (!ready(site, remoteId)) return changing;
   const end = nodes(selectors);
   if (end.length !== rows.length || end.some((node, i) => node !== rows[i] || node.textContent !== text[i]) || pendingReason(end, offset, selectors)) return changing;
-  return { remoteId, title: title && !/^(ChatGPT|Gemini|Google Gemini|Claude|DeepSeek|豆包|千问)$/i.test(title) ? title : turns[0]?.question.slice(0, 40) ?? '', keys, turns };
+  return { remoteId, title: historyTitle(remoteId, provider, turns), keys, turns };
 }

@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { MAX_MATERIAL_BYTES } from '../../../shared/bridge.ts';
 import { tools } from '../../../shared/tools.ts';
 import { send, compare, recapture, openOriginal } from './syncEngine.ts';
-import { attach, bridgeStatus, extensionOrigin, listModels } from './bridge.ts';
+import { attach, bridgeStatus, extensionOrigin, listModels, openChatGPT } from './bridge.ts';
 import { db, messages } from './db.ts';
 import { action, reads } from './actions.ts';
 import { historyList, importHistory, syncOpenHistory } from './history.ts';
@@ -120,6 +120,10 @@ export const server = createServer(async (req, res) => {
 
     // Bridge & history endpoints
     if (name === 'open_chatgpt') return res.end(JSON.stringify(await openOriginal(input)));
+    if (name === 'open_history_chatgpt') {
+      const remoteId = z.string().regex(/^[\w-]{1,160}$/).parse(input?.remoteId);
+      return res.end(JSON.stringify(await openChatGPT(remoteId, true)));
+    }
     if (name === 'web_history' || name === 'chatgpt_history') {
       const provider = name === 'chatgpt_history' ? 'chatgpt-web' : z.enum(webProviders).parse(input?.provider);
       return res.end(JSON.stringify(await historyList(provider, input?.grouped === true)));

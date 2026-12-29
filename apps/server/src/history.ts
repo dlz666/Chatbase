@@ -90,9 +90,20 @@ export async function importHistory(data: unknown, background = false, progress?
   const keys: string[] = JSON.parse(before?.keys ?? '[]');
   importing.add(key);
   try {
-    const snapshot = await readHistory(provider, remoteId, keys.length, background, progress);
-    if (snapshot.remoteId !== remoteId || snapshot.keys.length !== keys.length + snapshot.turns.length ||
-        keys.some((key, i) => key !== snapshot.keys[i])) {
+    const snapshot = await readHistory(provider, remoteId, keys, background, progress);
+    // Older clients could save the mounted middle of a virtualized conversation.
+    // Only prepend on explicit import when the entire stored window occurs exactly once.
+    let prefix = 0;
+    if (snapshot.full) {
+      const matches = snapshot.keys.flatMap((key, i) =>
+        key === keys[0] && keys.every((k, j) => snapshot.keys[i + j] === k) ? [i] : []);
+      if (background || provider !== 'chatgpt-web' || !keys.length || matches.length !== 1 ||
+          snapshot.keys.length !== snapshot.turns.length) throw Error('网页分支已改变或无法唯一匹配，已保留本地记录');
+      prefix = matches[0];
+    }
+    const turns = snapshot.full ? snapshot.turns.slice(prefix + keys.length) : snapshot.turns;
+    if (snapshot.remoteId !== remoteId || snapshot.keys.length !== prefix + keys.length + turns.length ||
+        keys.some((key, i) => key !== snapshot.keys[prefix + i])) {
       throw Error('网页分支已改变或历史未加载完整，已保留本地记录');
     }
     return db.transaction(() => {
@@ -102,7 +113,6 @@ export async function importHistory(data: unknown, background = false, progress?
           (current && isBusy(current.id, false))) {
         throw Error('本地对话已变化，请稍后重试');
       }
-      const { turns } = snapshot;
       const title = snapshot.title.trim() || turns[0]?.question.slice(0, 40) || '网页对话';
       const canFile = fileUnfiled && before?.courseId === null && current?.courseId === null;
       let courseId = current?.courseId ?? null;
@@ -131,25 +141,39 @@ export async function importHistory(data: unknown, background = false, progress?
         }
       }
       const added = turns.slice(tail.length / 2);
-      for (const { question, answer } of added) {
-        addMessage(id, { role: 'user', rawContent: question });
+      function append({ question, answer }: typeof turns[number], order?: number) {
+        const promptId = addMessage(id, { role: 'user', rawContent: question });
         const messageId = addMessage(id, {
           role: 'assistant', provider, model: answer.model,
           rawContent: answer.content || answer.widget!.heading, visualWidget: answer.widget,
         });
         saveFigures(messageId, answer.figures);
+        if (order !== undefined) {
+          db.run(sql`UPDATE messages SET sort_order=${order} WHERE id=${promptId}`);
+          db.run(sql`UPDATE messages SET sort_order=${order + 1} WHERE id=${messageId}`);
+        }
       }
-      if (added.length) {
+      if (prefix) {
+        const local = db.all<{ role: string; provider: string | null }>(sql`
+          SELECT role,provider FROM messages WHERE thread_id=${id} AND from_side_chat=0 ORDER BY sort_order LIMIT ${keys.length * 2}`);
+        if (local.length !== keys.length * 2 || local.some((m, i) => i % 2
+          ? m.role !== 'assistant' || m.provider !== provider : m.role !== 'user'))
+          throw Error('本地历史已重新整理，无法安全补齐，已保留本地记录');
+        const first = db.get<{ n: number }>(sql`SELECT min(sort_order) n FROM messages WHERE thread_id=${id}`)!.n;
+        snapshot.turns.slice(0, prefix).forEach((pair, i) => append(pair, first - 2 * (prefix - i)));
+      }
+      for (const pair of added) append(pair);
+      if (added.length || prefix) {
         db.run(sql`UPDATE threads SET ${columns[provider]}=${remoteId},updated_at=${Date.now()} WHERE id=${id}`);
         // A patch for the previous last answer is no longer safe to send as a last-turn patch.
         if (db.get(sql`SELECT 1 FROM threads WHERE id=${id} AND sync_strategy='implicit_patch'`)) reseed(id);
       }
-      if (!current?.keys || turns.length) {
+      if (!current?.keys || turns.length || prefix) {
         db.run(sql`INSERT INTO web_history(provider,remote_id,thread_id,turn_keys)
           VALUES (${provider},${remoteId},${id},${JSON.stringify(snapshot.keys)})
           ON CONFLICT(provider,remote_id) DO UPDATE SET turn_keys=excluded.turn_keys`);
       }
-      return { id, courseId, filed, added: added.length, created: !current, autoSync: current?.autoSync !== 0 };
+      return { id, courseId, filed, added: added.length + prefix, created: !current, autoSync: current?.autoSync !== 0 };
     });
   } finally {
     importing.delete(key);

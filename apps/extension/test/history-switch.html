@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Chatbase history switch</title>
+<nav><a href="/g/g-p-ads/c/next">下一条对话</a></nav>
+<main>
+  <p data-user-message-bubble>上一条问题</p>
+  <div data-chatgpt-assistant-response data-final-response><p>上一条回答</p></div>
+</main>
+<form>
+  <div id="prompt-textarea" role="textbox" contenteditable="true"><p>未发送的草稿</p></div>
+  <button type="button" aria-label="Remove file">待发送附件</button>
+  <button type="submit">发送</button>
+</form>
+<pre id="status">Running</pre>
+<script type="module">
+import site from '../src/adapters/chatgpt.adapter.ts';
+import { openHistoryLink, readPageHistory } from '../src/adapters/history.ts';
+
+const output = document.querySelector('#status');
+const editor = document.querySelector('#prompt-textarea');
+const file = document.querySelector('[aria-label="Remove file"]');
+const link = document.querySelector('nav a');
+const check = (value, message) => { if (!value) throw Error(message); };
+let sends = 0, removed = 0, inputEvents = 0, clicks = 0;
+editor.addEventListener('input', () => inputEvents++);
+document.querySelector('form').addEventListener('submit', e => { e.preventDefault(); sends++; });
+file.addEventListener('click', () => { file.remove(); removed++; });
+link.addEventListener('click', e => {
+  e.preventDefault();
+  clicks++;
+  history.pushState(null, '', link.href);
+  // The address can change well before React replaces the old messages.
+  setTimeout(() => {
+    document.querySelector('main').innerHTML =
+      '<p data-user-message-bubble>新问题</p><div data-chatgpt-assistant-response data-final-response><p>新回答</p></div>';
+  }, 80);
+});
+try {
+  const original = location.href;
+  const id = site.remoteId();
+  check(id, 'missing source chat');
+  await openHistoryLink(site, id, original);
+  check(editor.textContent.trim() && file.isConnected, 'cleared the current chat');
+  const stale = await openHistoryLink(site, 'next', original + '?different').catch(() => null);
+  check(!stale && editor.textContent.trim() && file.isConnected, 'touched a different tab state');
+  document.documentElement.dataset.chatbaseNetBusy = '1';
+  const stop = document.createElement('button');
+  stop.dataset.testid = 'stop-button';
+  stop.textContent = 'Stop';
+  document.body.append(stop);
+  const streaming = await openHistoryLink(site, 'next', original).catch(() => null);
+  check(!streaming && file.isConnected && editor.textContent.trim(), 'discarded while generating');
+  stop.remove();
+  const switched = await openHistoryLink(site, 'next', original);
+  delete document.documentElement.dataset.chatbaseNetBusy;
+  check(switched.ok && clicks === 1 && editor.textContent.trim() === '' && removed === 1 && inputEvents, 'draft not discarded');
+  const result = await readPageHistory(site, 'next', 0);
+  check(result.turns?.length === 1 && result.turns[0].question === '新问题' &&
+    result.turns[0].answer.content === '新回答', 'captured the previous chat');
+  editor.textContent = '下一条未发送草稿';
+  const fallback = await openHistoryLink(site, 'missing', location.href);
+  check(!fallback.ok && !editor.textContent.trim() && clicks === 1 && !sends, 'unsafe direct navigation fallback');
+  output.textContent = 'PASS ' + JSON.stringify({ clicks, removed, sends, inputEvents });
+} catch (error) { output.textContent = 'FAIL ' + error.message; }
+</script>

@@ -35,8 +35,8 @@ async function ensureScriptsInjected(tabId: number) {
   await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] }).catch(() => null);
 }
 
-async function probeTab(tabId: number, provider: Provider, text = '', allowInject = false) {
-  const msg = { type: 'READY', provider, text };
+async function probeTab(tabId: number, provider: Provider, text = '', allowInject = false, historySwitch = false) {
+  const msg = { type: 'READY', provider, text, historySwitch };
   let status = await chrome.tabs.sendMessage(tabId, msg, { frameId: 0 }).catch(() => null);
   if (!status && allowInject) {
     await ensureScriptsInjected(tabId);
@@ -63,11 +63,14 @@ async function queryIdleTabs(provider: Provider) {
 type Job = Dispatch & { id: string; type: 'DISPATCH' };
 type ModelsJob = { id: string; provider: Provider; type: 'LIST_MODELS' };
 type ReadJob = { id: string; provider: Provider; type: 'HISTORY_READ' | 'CAPTURE'; remoteId: string; openOnly?: boolean; progress?: boolean };
-type OpenJob = { id: string; provider: 'chatgpt-web'; type: 'OPEN_CHATGPT'; remoteId: string };
+type OpenJob = { id: string; provider: 'chatgpt-web'; type: 'OPEN_CHATGPT'; remoteId: string; fromHistory?: boolean };
 type ChatGPTJob = Job | ModelsJob | ReadJob | OpenJob;
 const chatId = (url?: string) => url && new URL(url).pathname.match(/\/c\/([\w-]{1,160})\/?$/)?.[1];
 type ChatTab = chrome.tabs.Tab & { id: number };
-type TabSelection = { tabId: number; created?: boolean; alternatives?: number[] };
+let historyTab: { id: number; remoteId: string } | undefined;
+const manualHistory = (job: ChatGPTJob) =>
+  (job.type === 'HISTORY_READ' && !job.openOnly) || (job.type === 'OPEN_CHATGPT' && !!job.fromHistory);
+type TabSelection = { tabId: number; created?: boolean; alternatives?: number[]; restore?: () => Promise<void> };
 
 async function focusTab(tabId: number) {
   const tab = await chrome.tabs.update(tabId, { active: true });
@@ -83,10 +86,16 @@ async function selectChatGPTTab(job: ChatGPTJob, attempt = 0): Promise<TabSelect
     throw Error('缺少原网页地址');
   const url = buildProviderUrl('chatgpt-web', remoteId, temporary, []);
   const foreground = job.type === 'OPEN_CHATGPT';
+  const importing = manualHistory(job);
   const openOnly = 'openOnly' in job && job.openOnly;
   // A just-created tab can still have an empty committed URL on the next click.
-  const tabs = sortByActive(await chrome.tabs.query({}), true).filter((tab): tab is ChatTab =>
+  const candidates = sortByActive(await chrome.tabs.query({}), true).filter((tab): tab is ChatTab =>
     tab.id !== undefined && !!(tab.pendingUrl || tab.url)?.startsWith(homes['chatgpt-web']));
+  // Stick to the same tab for the import list, even if focus changes.
+  // Release it if the user closed it or navigated elsewhere.
+  const previous = importing && historyTab;
+  const pinned = previous && candidates.find(t => t.id === previous.id && chatId(t.pendingUrl || t.url) === previous.remoteId);
+  const tabs = pinned ? [pinned] : candidates;
   const matching = tabs.filter(t => remoteId && chatId(t.pendingUrl || t.url) === remoteId);
   if (matching.length) {
     if (foreground) return { tabId: matching[0].id };
@@ -108,6 +117,7 @@ async function selectChatGPTTab(job: ChatGPTJob, attempt = 0): Promise<TabSelect
   }
   if (openOnly) throw Error('原网页已关闭');
   if (!tabs.length) {
+    if (importing) throw Error('请先打开一个已登录的 ChatGPT 标签页，导入会复用该页');
     const tab = await chrome.tabs.create({ url, active: foreground });
     if (tab.id === undefined) throw Error('无法打开 ChatGPT 网页');
     return { tabId: tab.id, created: true };
@@ -124,7 +134,7 @@ async function selectChatGPTTab(job: ChatGPTJob, attempt = 0): Promise<TabSelect
       reason = 'ChatGPT 网页正在加载或已休眠，请打开该标签页后重试';
       continue;
     }
-    const status = await probeTab(tab.id, 'chatgpt-web', job.type === 'DISPATCH' ? job.text : '', true);
+    const status = await probeTab(tab.id, 'chatgpt-web', job.type === 'DISPATCH' ? job.text : '', true, importing);
     if (!status || status.state === 'LOADING') {
       loading ??= tab;
       reason = 'ChatGPT 网页未就绪，请检查标签页后重试';
@@ -140,16 +150,16 @@ async function selectChatGPTTab(job: ChatGPTJob, attempt = 0): Promise<TabSelect
     if (job.type === 'LIST_MODELS') return { tabId: tab.id };
     if (!remoteId && !status.remoteId && !status.hasAnswers && status.temporary === temporary && status.draft !== 'different')
       return { tabId: tab.id };
-    if (status.draft !== 'empty') {
+    if (!importing && status.draft !== 'empty') {
       reason = 'ChatGPT 网页有草稿或附件，已保留。请先处理后重试';
       continue;
     }
-    if (status.temporary && status.hasAnswers) {
+    if (status.temporary && (importing || status.hasAnswers)) {
       reason = '请先结束 ChatGPT 网页上的临时对话，再重试';
       continue;
     }
     if (!idle || (idle.active && !tab.active)) idle = tab;
-    if (job.type === 'HISTORY_READ' && !idle.active) break;
+    if (importing && !idle.active) break;
   }
   if (!idle) {
     if (loading && attempt < 10) {
@@ -162,28 +172,42 @@ async function selectChatGPTTab(job: ChatGPTJob, attempt = 0): Promise<TabSelect
   }
   // Recheck after probing the other tabs, before leaving the current conversation.
   const current = await chrome.tabs.get(idle.id);
-  const status = await probeTab(idle.id, 'chatgpt-web');
-  if (isTabBusy(idle.id) || current.pendingUrl || current.url !== idle.url || status?.state !== 'IDLE' || status.draft !== 'empty' ||
-      (status.temporary && status.hasAnswers)) throw Error('ChatGPT 网页已变化，请检查后重试');
+  const status = await probeTab(idle.id, 'chatgpt-web', '', false, importing);
+  if (isTabBusy(idle.id) || current.pendingUrl || current.url !== idle.url || status?.state !== 'IDLE' ||
+      (!importing && status.draft !== 'empty') || (status.temporary && (importing || status.hasAnswers))) throw Error('ChatGPT 网页已变化，请检查后重试');
   if (!remoteId && !temporary && !status.temporary) {
     const spa = await chrome.tabs.sendMessage(idle.id, { type: 'TRY_SPA_NEW_CHAT', provider: 'chatgpt-web' }, { frameId: 0 }).catch(() => null);
     if (spa?.ok) return { tabId: idle.id };
   }
-  if (job.type === 'HISTORY_READ' && !status.temporary) {
-    const route = await chrome.tabs.sendMessage(idle.id,
-      { type: 'OPEN_HISTORY_LINK', provider: job.provider, remoteId }, { frameId: 0 }).catch(() => null);
-    if (route?.ok) return { tabId: idle.id };
-    const after = await chrome.tabs.get(idle.id);
-    if (!route && chatId(after.pendingUrl || after.url) === remoteId) return { tabId: idle.id };
-    const atTarget = route?.changed && chatId(after.url) === remoteId;
-    if (route?.error || after.pendingUrl || (after.url !== current.url && !atTarget))
-      throw Error('网页切换中，请确认原对话加载完成后重试');
-    const again = await probeTab(idle.id, 'chatgpt-web');
-    if (!again || again.draft !== 'empty' || again.temporary || again.state !== 'IDLE')
-      throw Error('网页已有草稿或会话正在更新，已停止切换');
+  if (importing && remoteId && current.url) {
+    // Select before clicking so Chrome can run the timeline's layout callbacks.
+    const restore = foreground ? undefined : await wakeHistoryTab(idle.id, remoteId, current.url).catch(() => undefined);
+    try {
+      await switchHistoryTab(idle.id, current.url, remoteId, url);
+      return { tabId: idle.id, restore };
+    } catch (e) {
+      await restore?.().catch(() => {});
+      throw e;
+    }
   }
   await chrome.tabs.update(idle.id, { url });
   return { tabId: idle.id };
+}
+
+async function switchHistoryTab(id: number, fromUrl: string, remoteId: string, url: string) {
+  const route = await chrome.tabs.sendMessage(id,
+    { type: 'OPEN_HISTORY_LINK', provider: 'chatgpt-web', remoteId, fromUrl }, { frameId: 0 }).catch(() => null);
+  if (route?.error) throw Error(route.error);
+  if (route?.ok) return;
+  const after = await chrome.tabs.get(id);
+  if (conversationId('chatgpt-web', after.pendingUrl || after.url) === remoteId) {
+    // Force a fresh document if the previous rows outlived the SPA timeout.
+    if (route && !after.pendingUrl && after.status === 'complete') await chrome.tabs.reload(id);
+    return;
+  }
+  if (after.pendingUrl || after.url !== fromUrl) throw Error('网页已切换到其他对话，请重试');
+  // Missing link or ignored click. No second draft check during page updates.
+  await chrome.tabs.update(id, { url });
 }
 
 // Serialize only selection and reservation. Replies can stream independently.
@@ -192,6 +216,7 @@ function acquireChatGPTTab(job: ChatGPTJob) {
   const result = selecting.then(async () => {
     const selection = await selectChatGPTTab(job);
     const { tabId } = selection;
+    if (manualHistory(job) && 'remoteId' in job && job.remoteId) historyTab = { id: tabId, remoteId: job.remoteId };
     if (job.type === 'OPEN_CHATGPT') await focusTab(tabId);
     else jobs.set(job.id, { tabId });
     return selection;
@@ -363,6 +388,7 @@ async function historyList(job: { id: string; type: 'HISTORY_LIST'; provider: Pr
   const items = new Map<string, HistoryItem>();
   const projects = new Map<string, HistoryCatalog['projects'][number]>();
   const watch = job.watch && new Set(job.watch);
+  if (!watch && job.grouped && provider === 'chatgpt-web') historyTab = undefined;
   let incomplete = false;
   if (!watch) {
     // Snapshot all eligible sidebars, but expand folders on at most one page.
@@ -419,7 +445,7 @@ async function historyList(job: { id: string; type: 'HISTORY_LIST'; provider: Pr
   send({ id: job.id, type: job.type, result: job.grouped && !watch ? result : result.items });
 }
 
-// A read must not repurpose a tab containing another conversation, draft or upload.
+// ChatGPT manual imports reuse one tab. Other providers use an isolated read tab.
 async function acquireHistoryTab(job: ReadJob): Promise<TabSelection> {
   if (job.provider === 'chatgpt-web') return acquireChatGPTTab(job);
   if (job.type !== 'HISTORY_READ' || !/^[\w-]{1,160}$/.test(job.remoteId)) throw Error('原网页地址无效');
@@ -440,18 +466,40 @@ async function acquireHistoryTab(job: ReadJob): Promise<TabSelection> {
   return { tabId, created: !tab, alternatives: available.slice(1).map(t => t.id!) };
 }
 
+// Only manual imports select a tab. Leave the window's focus alone, and
+// restore the prior selection unless the user moved elsewhere during the read.
+async function wakeHistoryTab(id: number, remoteId: string, fromUrl?: string) {
+  const page = await chrome.tabs.get(id);
+  if (page.active || page.pendingUrl ||
+      (fromUrl ? page.url !== fromUrl : conversationId('chatgpt-web', page.url) !== remoteId)) return;
+  const { windowId } = page;
+  const previous = (await chrome.tabs.query({ windowId, active: true })).find(t => t.active && t.windowId === windowId);
+  if (!previous?.id || previous.id === id || isTabBusy(previous.id)) return;
+  await chrome.tabs.update(id, { active: true });
+  return async () => {
+    const current = await chrome.tabs.get(id);
+    if (!current.active || current.windowId !== windowId || current.pendingUrl ||
+        (current.url !== fromUrl && conversationId('chatgpt-web', current.url) !== remoteId)) return;
+    if ((await chrome.tabs.get(previous.id!)).windowId === windowId)
+      await chrome.tabs.update(previous.id!, { active: true });
+  };
+}
+
 async function readConversation(job: ReadJob) {
   let last = '';
   const report = (text: string) => {
     if (job.progress && last !== text) send({ type: 'HISTORY_PROGRESS', id: job.id, text: last = text });
   };
   report('正在定位网页…');
-  const { tabId, created, alternatives = [] } = await acquireHistoryTab(job);
+  const { tabId, created, alternatives = [], restore } = await acquireHistoryTab(job);
   const candidates = [tabId, ...alternatives];
   const history = job.type === 'HISTORY_READ';
   const deadline = Date.now() + (history ? 60000 : 25000);
   let pending = '原网页尚未加载完成';
   let attempts = 0;
+  let restoreTab = restore;
+  let retried = !!restore;
+  let empty: { id: number; turn: number; since: number } | undefined;
   report('正在加载原对话…');
   try {
     do {
@@ -478,6 +526,11 @@ async function readConversation(job: ReadJob) {
         const status = await probeTab(id, job.provider, '', page.status === 'complete');
         if (!status) continue;
         if (['CAPTCHA_REQUIRED', 'LOGIN_REQUIRED'].includes(status.state)) throw Error(status.state);
+        if (history && job.provider === 'chatgpt-web' && status.remoteId !== job.remoteId &&
+            !job.openOnly && attempts < 2) {
+          pending = '正在等待会话切换';
+          continue;
+        }
         if (status.remoteId !== job.remoteId || status.temporary) throw Error('无法读取所选会话，请打开原对话后重试');
         if (status.state === 'STREAMING') {
           if (!history) throw Error('网页正在生成回复');
@@ -489,14 +542,32 @@ async function readConversation(job: ReadJob) {
           continue;
         }
         if (status.state !== 'IDLE' && !(history && status.state === 'LOADING')) continue;
-        const result = await chrome.tabs.sendMessage(id, job, { frameId: 0 }).catch(() => null);
+        const result = await chrome.tabs.sendMessage(id, retried ? { ...job, retryVisible: true } : job, { frameId: 0 }).catch(() => null);
         if (!result && history) { pending = '正在等待网页桥接就绪'; continue; }
         if (result?.pending) {
           pending = result.pending;
+          if (history && job.provider === 'chatgpt-web' && !job.openOnly) {
+            if (result.emptyTurn) {
+              if (empty?.id !== id || empty.turn !== result.emptyTurn)
+                empty = { id, turn: result.emptyTurn, since: Date.now() };
+              const elapsed = Date.now() - empty.since;
+              if (elapsed > 8000) throw Error(pending + '。请切到原对话重试，已保留本地记录');
+              if (elapsed < 1000) continue;
+            }
+            if (result.needsRender && !retried) {
+              retried = true;
+              restoreTab = await wakeHistoryTab(id, job.remoteId).catch(() => undefined);
+              if (restoreTab) report('正在加载后台标签页中的回答…');
+            }
+          }
           continue;
         }
         if (!result || result.error) throw Error(result?.error || '未能读取网页对话，请重新加载扩展');
         if (new Blob([JSON.stringify(result)]).size > 31_900_000) throw Error('本次读取内容过大，已保留本地记录');
+        if (restoreTab) {
+          await restoreTab().catch(() => {});
+          restoreTab = undefined;
+        }
         report('正在保存到本地…');
         send(job.type === 'CAPTURE' ? { ...result, id: job.id, type: 'COMPLETE' } : { id: job.id, type: job.type, result });
         return;
@@ -507,6 +578,7 @@ async function readConversation(job: ReadJob) {
     } while (Date.now() < deadline);
     throw Error(history ? pending + '。请在原网页加载完整对话后重试' : pending + '，已保留本地记录');
   } finally {
+    if (restoreTab) await restoreTab().catch(() => {});
     releaseJob(job.id);
     if (created) {
       const page = await chrome.tabs.get(tabId).catch(() => null);

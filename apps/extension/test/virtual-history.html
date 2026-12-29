@@ -1,0 +1,84 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Chatbase virtual history regression</title>
+<style>
+  #timeline { height:300px; overflow:auto; overflow-anchor:none }
+  #spacer {position:relative;display:flow-root}
+  #list {display:flex;flex-direction:column}
+  [data-virtualized-turn] {flex:none;overflow:hidden}
+</style>
+<main>
+  <div id="timeline" data-app-action-timeline-scroll>
+    <div id="spacer"><div id="list"></div></div>
+  </div>
+</main>
+<pre id="status">Running</pre>
+<script type="module">
+import site from '../src/adapters/chatgpt.adapter.ts';
+import { readPageHistory } from '../src/adapters/history.ts';
+const host=document.querySelector('#timeline'),list=document.querySelector('#list'),wrap=list.parentElement;
+const heights=[520,95,870,430,210,710,380,620,470];
+const points=heights.map((_,i)=>heights.slice(0,i).reduce((sum,h)=>sum+h,0));
+wrap.style.height=heights.reduce((a,b)=>a+b)+'px';
+const top=host.scrollHeight-host.clientHeight;
+let renders=0, blank=false;
+const show=()=>{
+  const visible=heights.map((_,i)=>i).filter(i=>points[i]+heights[i]>host.scrollTop-200 && points[i]<host.scrollTop+host.clientHeight+200);
+  list.style.marginTop=points[visible[0]]+'px';
+  wrap.toggleAttribute('data-virtualized-turns-below',visible.at(-1)<heights.length-1);
+  list.replaceChildren(...visible.map(i=>{
+    const el=document.createElement('div');
+    el.setAttribute('data-virtualized-turn','');
+    el.style.height=heights[i]+'px';
+    const answer=i===1 ? '<div data-transcript-key="chatgpt-reasoning-group-0"><div data-markdown-text-style="assistant-message"><p>短回复1</p></div></div>' :
+      '<div data-final-response data-chatgpt-assistant-response><div data-response-body><div data-dil-response><p>回答'+i+'</p><pre><code class="language-cpp">int x = '+i+';</code></pre></div></div></div>';
+    el.innerHTML='<div data-turn-key="t'+i+'"><div data-talvt-turn-state="complete"><div data-accepted-prompt-id="t'+i+'"><p data-user-message-bubble>问题'+i+'</p></div><div data-turn-transcript><div hidden data-markdown-text-style="assistant-message">不应读取</div>'+answer+'</div></div></div>';
+    if (blank && i===heights.length-1) el.querySelector('[data-response-body]').replaceChildren();
+    return el;
+  }));
+  renders++;
+};
+host.scrollTop=top;show();host.addEventListener('scroll',show);
+const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+const report=document.querySelector('#status');
+try{
+  const reader={...site,remoteId:()=>'ads',historySelectors:undefined};
+  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+  await sleep(80);
+  const start=performance.now();
+  // After restoring the bottom, delayed card layout can move it again.
+  let restoring=false;
+  const drift=()=>{
+    if (!restoring || Math.abs(host.scrollTop-top)>2) return;
+    host.removeEventListener('scroll',drift);
+    setTimeout(()=>{ host.scrollTop=top-700; },1200);
+  };
+  host.addEventListener('scroll',drift);
+  const first=await readPageHistory(reader,'ads',0,text=>{ if(text.includes('核对对话开头'))restoring=true; });
+  await sleep(1450);
+  check(first.turns?.length===heights.length,'partial history '+JSON.stringify([first.pending,first.turns?.length]));
+  first.turns.forEach(({question,answer},i)=>{
+    check(question==='问题'+i && answer.content.includes(i===1?'短回复1':'回答'+i),'wrong pair '+i);
+    check(!answer.content.includes('不应读取')&&(i===1||answer.content.includes('int x = '+i+';')),'missing code or hidden text');
+  });
+  check(Math.abs(host.scrollTop-top)<2,'position not restored');
+  const elapsed=Math.round(performance.now()-start);
+  const before=renders;
+  const repeat=await readPageHistory(reader,'ads',first.keys.length,undefined,'chatgpt-web',{expectedKeys:first.keys});
+  check(repeat.turns?.length===0 && renders===before,'repeat import re-scanned the entire page');
+  const auto=await readPageHistory(reader,'ads',first.keys.length,undefined,'chatgpt-web',{openOnly:true,expectedKeys:first.keys});
+  check(renders===before && auto.turns?.length===0,'background scrolled or failed to verify the tail');
+  heights.push(220);points.push(top+host.clientHeight);wrap.style.height=(points.at(-1)+220)+'px';
+  host.scrollTop=host.scrollHeight;show();await sleep(80);
+  const visible=host.scrollTop;
+  const appended=await readPageHistory(reader,'ads',first.keys.length,undefined,'chatgpt-web',{openOnly:true,expectedKeys:first.keys});
+  check(appended.turns?.length===1 && appended.turns[0].question==='问题9' && host.scrollTop===visible,'background failed to append safely');
+  const partial=first.keys.slice(2,5);
+  const repaired=await readPageHistory(reader,'ads',partial.length,undefined,'chatgpt-web',{expectedKeys:partial});
+  check(repaired.turns?.length===heights.length,'cannot repair prefix');
+  blank=true;show();
+  const missing=await readPageHistory(reader,'ads',0).catch(error=>({pending:error.message}));
+  check(!!missing.pending && !missing.turns,'saved incomplete history');
+  report.textContent='PASS '+JSON.stringify({elapsed,turns:first.keys.length});
+}catch(e){report.textContent='FAIL '+e.message;console.error(e)}
+</script>

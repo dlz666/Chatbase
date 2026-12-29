@@ -110,6 +110,7 @@ const historyCatalog = z.union([
   z.array(listedItem).transform((items) => ({ items, projects: [], incomplete: true })),
 ]);
 const historySnapshot = historyItem.omit({ open: true }).extend({
+  full: z.boolean().optional(),
   keys: z.array(z.string().min(1).max(256)).min(1),
   turns: z.array(z.object({ question: z.string().min(1), answer: historyAnswer })),
 });
@@ -220,11 +221,12 @@ export const dispatch = (payload: Dispatch & { type?: 'CAPTURE' }, delta: (text:
 export const listModels = (provider: Provider) =>
   sendBridgeRequest<ModelListResult>('models', { type: 'LIST_MODELS', provider }, 25000, '读取网页模型列表超时');
 
-export const openChatGPT = (remoteId: string) =>
-  sendBridgeRequest<{ opened: true }>('OPEN_CHATGPT', { type: 'OPEN_CHATGPT', provider: 'chatgpt-web', remoteId }, 15000, '打开原对话超时，请检查浏览器');
+export const openChatGPT = (remoteId: string, fromHistory = false) =>
+  sendBridgeRequest<{ opened: true }>('OPEN_CHATGPT', { type: 'OPEN_CHATGPT', provider: 'chatgpt-web', remoteId, fromHistory }, 15000, '打开原对话超时，请检查浏览器');
 
 export const listHistory = (options: { provider: Provider; watch?: string[]; grouped?: boolean }) =>
   sendBridgeRequest<HistoryCatalog>('HISTORY_LIST', { type: 'HISTORY_LIST', ...options }, 15000, '读取对话列表超时');
 
-export const readHistory = (provider: Provider, remoteId: string, offset: number, openOnly: boolean, progress?: (text: string) => void) =>
-  sendBridgeRequest<HistorySnapshot>('HISTORY_READ', { type: 'HISTORY_READ', provider, remoteId, offset, openOnly, progress: !!progress }, 180000, '读取对话超时，请打开原网页后重试', progress);
+export const readHistory = (provider: Provider, remoteId: string, expectedKeys: string[], openOnly: boolean, progress?: (text: string) => void) =>
+  sendBridgeRequest<HistorySnapshot>('HISTORY_READ', { type: 'HISTORY_READ', provider, remoteId, offset: expectedKeys.length,
+    expectedKeys: provider === 'chatgpt-web' && expectedKeys.length ? expectedKeys : undefined, openOnly, progress: !!progress }, 180000, '读取对话超时，请打开原网页后重试', progress);

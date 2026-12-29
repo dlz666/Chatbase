@@ -275,18 +275,23 @@ const THOUGHT_OR_USER_RE = 'model-thoughts,.thoughts-container,.ds-think-content
 
 export function adapter(site: Site) {
   const remoteId = () => location.pathname.match(site.session)?.[1];
-  const hasAnswers = () => !!document.querySelector(site.answer);
+  const hasAnswers = () => !!document.querySelector(site.answer) ||
+    (location.hostname === 'chatgpt.com' && !!document.querySelector('main [data-virtualized-turn] [data-accepted-prompt-id]'));
   const isNetBusy = () => document.documentElement?.dataset.chatbaseNetBusy === '1';
   const temporary = () =>
     !!visible(site.temporaryActive) ||
     (location.hostname === 'chatgpt.com' && new URLSearchParams(location.search).get('temporary-chat') === 'true');
 
-  function checkReadyState() {
+  function checkReadyState(historySwitch = false) {
     if (visible('iframe[src*="challenges.cloudflare.com"],#challenge-running,#challenge-stage,.cf-turnstile') || /Just a moment|请稍候/.test(document.title))
       return 'CAPTCHA_REQUIRED';
     if (visible(site.login) || /\/(?:login|sign_in|signin)\b/.test(location.pathname)) return 'LOGIN_REQUIRED';
-    if (visible(site.stop) || isNetBusy()) return 'STREAMING';
-    return visible(site.editor) ? 'IDLE' : 'LOADING';
+    // Selecting a background ChatGPT tab triggers conversation metadata POSTs.
+    // Only manual navigation can ignore these, never sending or reading a reply.
+    if (visible(site.stop) || (historySwitch
+      ? visible('main .result-streaming,main [data-is-streaming=true],main [data-talvt-turn-state=generating]')
+      : isNetBusy())) return 'STREAMING';
+    return visible(site.editor) || (historySwitch && hasAnswers()) ? 'IDLE' : 'LOADING';
   }
 
   async function trySpaNewChat(timeoutMs = 2000): Promise<boolean> {
@@ -317,9 +322,10 @@ export function adapter(site: Site) {
   const composerOf = (field: HTMLElement) =>
     field.closest<HTMLElement>('form,input-area-v2,fieldset,[data-testid="chat-input-container"]')
       ?? field.parentElement?.parentElement ?? field.parentElement!;
-  const hasPendingFiles = (field: HTMLElement) => [...composerOf(field).querySelectorAll<HTMLElement>(
+  const pendingFiles = (field: HTMLElement) => [...composerOf(field).querySelectorAll<HTMLElement>(
     '[data-testid*="remove-file"],[aria-label*="remove attachment" i],[aria-label*="remove file" i],[aria-label*="移除文件"],[aria-label*="移除附件"]'
-  )].some(isVisible);
+  )].filter(isVisible);
+  const hasPendingFiles = (field: HTMLElement) => pendingFiles(field).length > 0;
 
   function draftState(text: string) {
     const ed = visible(site.editor);
@@ -346,6 +352,21 @@ export function adapter(site: Site) {
       fireInput(editor, 'deleteContentBackward', null, true);
       await sleep(140);
     }
+  }
+
+  // Only a manual ChatGPT history switch may discard the outgoing draft.
+  // The ordinary send flow and background sync never call this method.
+  async function discardHistoryDraft() {
+    const editor = visible(site.editor);
+    if (!editor || location.hostname !== 'chatgpt.com') return;
+    const composer = composerOf(editor);
+    for (const preview of pendingFiles(editor)) {
+      const remove = preview.closest<HTMLElement>('button,[role=button]');
+      if (!remove || !composer.contains(remove) || remove.matches(site.send)) continue;
+      if (remove instanceof HTMLButtonElement && remove.form && remove.type === 'submit') continue;
+      remove.click();
+    }
+    if (editor.isConnected && editorText(editor)) await clearEditor(editor);
   }
 
   const picker = createModelPicker(site.modelPicker, { isVisible, visible, sleep, until, triggerRealClick, dispatchKey });
@@ -758,5 +779,5 @@ export function adapter(site: Site) {
   }
 
   const historySelectors = location.hostname === 'chatgpt.com' ? undefined : { user: site.user, assistant: site.answer, done: site.turnDone };
-  return { historySelectors, prepareImages: prepareTurnImages, draftState: composerState, hasAnswers, trySpaNewChat, temporary, checkReadyState, startNewChat, submitPrompt, observeAssistantResponse, recapture, remoteId, capture, userContent, ...picker };
+  return { historySelectors, discardHistoryDraft, prepareImages: prepareTurnImages, draftState: composerState, hasAnswers, trySpaNewChat, temporary, checkReadyState, startNewChat, submitPrompt, observeAssistantResponse, recapture, remoteId, capture, userContent, ...picker };
 }

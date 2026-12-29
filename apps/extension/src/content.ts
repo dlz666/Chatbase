@@ -44,23 +44,23 @@ function runExclusive(task: () => Promise<unknown>, reply: (res?: unknown) => vo
   return true;
 }
 
-const onMessage = (job: Dispatch & { id: string; type: string; offset?: number; expand?: boolean; progress?: boolean }, _: chrome.runtime.MessageSender, reply: (res?: unknown) => void) => {
+const onMessage = (job: Dispatch & { id: string; type: string; offset?: number; fromUrl?: string; historySwitch?: boolean; openOnly?: boolean; retryVisible?: boolean; expectedKeys?: string[]; expand?: boolean; progress?: boolean }, _: chrome.runtime.MessageSender, reply: (res?: unknown) => void) => {
   if (job.provider !== provider) return;
 
   if (job.type === 'READY') {
-    return reply({ state: busy ? 'STREAMING' : site.checkReadyState(), remoteId: site.remoteId(), hasAnswers: site.hasAnswers(), draft: site.draftState(job.text), temporary: site.temporary() });
+    return reply({ state: busy ? 'STREAMING' : site.checkReadyState(provider === 'chatgpt-web' && job.historySwitch), remoteId: site.remoteId(), hasAnswers: site.hasAnswers(), draft: site.draftState(job.text), temporary: site.temporary() });
   }
   if (job.type === 'HISTORY_LIST') {
     if (provider !== 'chatgpt-web') return reply(webCatalog(provider));
     if (!job.expand || busy) return reply(sidebarCatalog());
     return runExclusive(readSidebar, reply, '侧栏正在读取');
   }
-  if (job.provider === 'chatgpt-web' && job.type === 'OPEN_HISTORY_LINK' && job.remoteId)
-    return runExclusive(() => openHistoryLink(chatgpt, job.remoteId!), reply, '网页正在处理消息');
+  if (job.provider === 'chatgpt-web' && job.type === 'OPEN_HISTORY_LINK' && job.remoteId && job.fromUrl)
+    return runExclusive(() => openHistoryLink(chatgpt, job.remoteId!, job.fromUrl!), reply, '网页正在处理消息');
   if (job.type === 'HISTORY_READ' && job.remoteId)
     return runExclusive(() => readPageHistory(site, job.remoteId!, job.offset ?? 0, job.progress
       ? (text) => { void chrome.runtime.sendMessage({ type: 'HISTORY_PROGRESS', id: job.id, text }).catch(() => {}); }
-      : undefined, provider), reply, '网页正在处理消息');
+      : undefined, provider, { openOnly: job.openOnly, retryVisible: job.retryVisible, expectedKeys: job.expectedKeys }), reply, '网页正在处理消息');
   if (job.type === 'TRY_SPA_NEW_CHAT') {
     if (busy) return reply({ ok: false });
     site.trySpaNewChat(1600).then((ok) => reply({ ok }), () => reply({ ok: false }));

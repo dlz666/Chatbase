@@ -65,7 +65,7 @@ bridge.on('message', (data) => {
   if (job.type === 'HISTORY_LIST' || job.type === 'HISTORY_READ') {
     if (job.type === 'HISTORY_READ' && job.progress)
       bridge.send(JSON.stringify({ type: 'HISTORY_PROGRESS', id, text: '正在读取图片…' }));
-    const result = job.type === 'HISTORY_READ' ? { ...source, turns: source.turns.slice(job.offset) }
+    const result = job.type === 'HISTORY_READ' ? { ...source, turns: source.turns.slice(job.offset), ...(job.provider === 'chatgpt-web' && job.expectedKeys?.length && !job.openOnly && job.expectedKeys[0] !== source.keys[0] ? { full: true, turns: source.turns } : {}) }
       : job.grouped ? {
         items: [{ ...source, pinned: true, projectId: 'g-p-stats' }],
         projects: [{ id: 'g-p-stats', title: '概率统计' }, { id: 'g-p-empty', title: '网络', empty: true }],
@@ -407,6 +407,18 @@ test('opening the original uses the saved ChatGPT binding without dispatching a 
   assert.equal(job.remoteId, savedId);
   assert.equal(job.text, undefined);
   assert.equal((await api('get_thread_messages', { threadId })).length, 2);
+});
+
+test('opening a history item validates the remote ID and requests same-tab navigation', async () => {
+  const before = jobs.length;
+  await assert.rejects(api('open_history_chatgpt', { remoteId: '../other' }));
+  assert.equal(jobs.length, before);
+  assert.deepEqual(await api('open_history_chatgpt', { remoteId: 'ads-1' }), { opened: true });
+  assert.equal(jobs.length, before + 1);
+  const job = jobs.at(-1) as Dispatch & { type: string; fromHistory: boolean };
+  assert.equal(job.type, 'OPEN_CHATGPT');
+  assert.equal(job.remoteId, 'ads-1');
+  assert.equal(job.fromHistory, true);
 });
 
 test('a legacy truncated answer can be completed with static multi-slider cards', async () => {
@@ -912,4 +924,34 @@ test('compare preserves platform order, models, privacy and successful replies w
     await api('adopt', { threadId, prompt: first.prompt, chosenContent: side.reply, provider: side.provider, model: side.model });
     assert.equal((await api('get_thread_messages', { threadId })).at(-1).provider, side.provider);
   }
+});
+
+test('manual ChatGPT import repairs only a uniquely matched partial window and preserves edits', async (t) => {
+  const saved = { ...source };
+  t.after(() => { Object.assign(source, saved); });
+  const remoteId = 'ads-virtual';
+  const full = ['first','short','third','fourth','last'];
+  function show(keys: string[]) {
+    Object.assign(source, { remoteId, keys, turns: keys.map(k => ({ question: 'prompt '+k, answer: { content: 'answer '+k } })) });
+  }
+  show(full.slice(2,4));
+  const sync = () => api('import_history', { provider: 'chatgpt-web', remoteId });
+  const { id: threadId } = await sync();
+  const messages = () => api('get_thread_messages', { threadId });
+  const original = (await messages())[1];
+  await api('update_message_content', { threadId, messageId: original.id, editedContent: 'retain me' });
+  show(['first','third','fourth','third','fourth']);
+  await assert.rejects(sync(), /网页分支/);
+  show(['first','third','unrelated','fourth']);
+  await assert.rejects(sync(), /网页分支/);
+  assert.equal((await messages()).length, 4);
+  show(full);
+  const update = await sync();
+  assert.equal(update.added, 3);
+  const all = await messages();
+  assert.deepEqual(all.map((m: {rawContent:string})=>m.rawContent), full.flatMap(k=>['prompt '+k,'answer '+k]));
+  assert.equal(all[5].id, original.id);
+  assert.equal(all[5].editedContent, 'retain me');
+  assert.equal((await sync()).added, 0);
+  await api('delete', { kind:'thread', id:threadId });
 });

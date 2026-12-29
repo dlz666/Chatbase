@@ -148,6 +148,8 @@ export interface HistoryItem {
 }
 
 export interface HistorySnapshot {
+  // A complete re-read used to check whether an older import only captured a middle window.
+  full?: boolean;
   remoteId: string;
   title: string;
   // One stable key per completed exchange. Only send bodies after the saved prefix.

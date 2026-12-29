@@ -1,7 +1,7 @@
 {
   "name": "@chatbase/desktop",
   "private": true,
-  "version": "0.2.8",
+  "version": "0.2.10",
   "author": "Chatbase",
   "description": "Chatbase Desktop App — Local Multi-AI Study Knowledge Base with Pi Agent Pipeline",
   "main": "dist/main.cjs",

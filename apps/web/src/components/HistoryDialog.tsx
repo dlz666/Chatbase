@@ -121,6 +121,17 @@ function PlatformHistory({ courses, unfiled, onClose, onOpen, provider, onSwitch
   function update(remoteId: string, changes: Partial<HistoryItem>) {
     setItems((prev) => prev.map((i) => i.remoteId === remoteId ? { ...i, ...changes } : i));
   }
+  async function openSource(remoteId: string) {
+    setSaving(remoteId);
+    setError('');
+    try {
+      await api('open_history_chatgpt', { remoteId });
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setSaving('');
+    }
+  }
   async function toggleAuto(item: HistoryItem) {
     setSaving(item.remoteId);
     setError('');
@@ -166,7 +177,7 @@ function PlatformHistory({ courses, unfiled, onClose, onOpen, provider, onSwitch
           choose(project.id, result.courseId);
         }
         update(remoteId, { threadId: result.id, autoSync: result.autoSync });
-        const text = result.created ? '已导入' : result.filed ? '已归档' : result.added ? `新增 ${result.added} 轮` : '已同步';
+        const text = result.created ? `已导入 ${result.added} 轮` : result.filed ? '已归档' : result.added ? `新增 ${result.added} 轮` : '已同步';
         setStatus((p) => ({ ...p, [remoteId]: { text } }));
         setSelected((p) => p.filter((id) => id !== remoteId));
       } catch (e) {
@@ -235,7 +246,21 @@ function PlatformHistory({ courses, unfiled, onClose, onOpen, provider, onSwitch
               aria-label={`导入 ${title}`} onClick={() => start([remoteId])}><Download size={15} /></button>
           )}
         </div>
-        {state?.error && <div role="alert" className="text-xs pl-8 pb-2 text-red-400 break-words">{state.error}</div>}
+        {state?.error && (
+          <div className="flex flex-wrap gap-x-3 gap-y-1 pl-8 pb-2 pr-2 text-xs">
+            <span role="alert" className="min-w-0 flex-auto text-red-400 break-words">{state.error}</span>
+            {chatgpt ? (
+              <button type="button" disabled={busy} onClick={() => openSource(remoteId)}
+                className="text-[var(--text-secondary)] hover:underline disabled:opacity-50 cursor-pointer">打开原对话</button>
+            ) : (
+              <a href={conversationPrefix[provider] + encodeURIComponent(remoteId)} target="_blank" rel="noreferrer"
+                className="text-[var(--text-secondary)] hover:underline">打开原对话</a>
+            )}
+            <button type="button" disabled={busy} aria-label={`重试 ${title}`}
+              onClick={() => start([remoteId], fileUnfiled)}
+              className="text-[var(--accent-line)] hover:underline disabled:opacity-50 cursor-pointer">重试</button>
+          </div>
+        )}
       </div>
     );
   }
@@ -266,7 +291,8 @@ function PlatformHistory({ courses, unfiled, onClose, onOpen, provider, onSwitch
         {error && <div role="alert" className="mx-5 mt-3 text-red-400 break-words">{error}</div>}
         <div className="overflow-y-auto overscroll-contain my-2 px-3 min-h-20 max-h-[55dvh]">
           {!groups.length && !error && <p className="py-8 text-center text-[var(--text-secondary)]">
-            {loading ? '正在读取' + platform + '对话…' : query ? '没有匹配的对话' : <>
+            {loading ? '正在读取' + platform + '对话…' : query ? '没有匹配的对话' : chatgpt ?
+              '请在浏览器中打开并登录 ChatGPT，展开侧栏后刷新列表。' : <>
               请在浏览器中<a className="text-[var(--accent-line)] hover:underline" href={new URL(conversationPrefix[provider]).origin} target="_blank" rel="noreferrer">打开 {platform}</a>，登录并展开侧栏后刷新列表
             </>}
           </p>}
@@ -327,7 +353,7 @@ function PlatformHistory({ courses, unfiled, onClose, onOpen, provider, onSwitch
             </label>}
           <p className="text-xs text-[var(--text-secondary)]">
             {chatgpt ? loading && groups.length ? '正在读取网页分组…' : incomplete ? '部分分组可能未加载，请在 ChatGPT 展开项目后刷新。'
-              : '项目对话按所选课程导入。已归档对话保留原位置。'
+              : '复用已打开的 ChatGPT 标签页。切换对话时会丢弃未发送的草稿和附件。'
               : '显示网页侧栏已加载的对话和已打开的标签页。找不到时，请打开原对话后刷新。'}
           </p>
           {movable > 0 && <label className="flex items-center gap-2 cursor-pointer text-xs">

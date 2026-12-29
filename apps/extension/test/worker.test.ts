@@ -15,13 +15,14 @@ const target = home + 'c/target';
 type Tab = {
   id: number; url: string; windowId?: number; active?: boolean; discarded?: boolean;
   draft?: string; state?: string; pendingUrl?: string; status?: string;
-  catalog?: HistoryCatalog; spa?: boolean;
+  catalog?: HistoryCatalog; spa?: 'success' | 'slow' | 'stale'; empty?: boolean; visibleOnly?: boolean;
 };
 type Reply = { id: string; type: string; error?: string; tabId?: number; result?: HistoryCatalog | HistoryItem[] };
 
 // Drive the actual worker through its WebSocket entry point, without contacting a website.
-function browser(tabs: Tab[], renderDelay = 0) {
+function browser(tabs: Tab[], renderDelay = 0, foreground = false) {
   let now = 0, counter = 0;
+  const activated: number[] = [], probed: number[] = [], switches: number[] = [];
   const scans: number[] = [], expanded: number[] = [];
   const created: number[] = [], removed: number[] = [], focused: number[] = [], navigated: number[] = [];
   const pending = new Map<string, (result: Reply) => void>();
@@ -44,7 +45,7 @@ function browser(tabs: Tab[], renderDelay = 0) {
   const chrome = {
     alarms: { create() {}, onAlarm: listener },
     runtime: { onMessage: listener },
-    windows: { async update(id: number) { focused.push(id); } },
+    windows: { async get() { return { focused: foreground }; }, async update(id: number) { focused.push(id); } },
     tabs: {
       onRemoved: listener,
       connect: () => ({ disconnect() {} }),
@@ -59,19 +60,35 @@ function browser(tabs: Tab[], renderDelay = 0) {
       },
       async update(id: number, options: Partial<Tab>) {
         if (options.url) navigated.push(id);
+        if (options.active) {
+          activated.push(id);
+          tabs.filter(t => t.windowId === get(id).windowId).forEach(t => t.active = t.id === id);
+        }
         return Object.assign(get(id), options);
       },
       async remove(id: number) { removed.push(id); },
-      async sendMessage(id: number, msg: { type: string; id: string; expand?: boolean }) {
+      async sendMessage(id: number, msg: { type: string; id: string; expand?: boolean; remoteId?: string; fromUrl?: string }) {
         const tab = get(id);
         const remoteId = new URL(tab.url).pathname.match(/\/(?:c|app|chat|chat\/s)\/([\w-]+)$/)?.[1];
         switch (msg.type) {
           case 'READY':
+            probed.push(id);
             return { remoteId, state: tab.state ?? 'IDLE', draft: tab.draft ?? 'empty',
               temporary: tab.url.includes('temporary-chat=true'), hasAnswers: !!remoteId };
           case 'OPEN_HISTORY_LINK':
+            assert.equal(msg.fromUrl, tab.url);
+            switches.push(id);
+            tab.draft = 'empty';
             if (!tab.spa) return { ok: false };
-            tab.url = target;
+            if (tab.spa === 'stale') {
+              tab.draft = 'different';
+              return { ok: false, changed: false };
+            }
+            tab.url = home + 'g/g-p-ads/c/' + msg.remoteId;
+            if (tab.spa === 'slow') {
+              tab.state = 'LOADING';
+              return { ok: false, changed: true };
+            }
             return { ok: true };
           case 'TRY_SPA_NEW_CHAT':
             tab.url = home;
@@ -86,6 +103,8 @@ function browser(tabs: Tab[], renderDelay = 0) {
             if (msg.expand) expanded.push(id);
             return tab.catalog;
           case 'HISTORY_READ':
+            if (tab.empty || (tab.visibleOnly && !tab.active))
+              return { pending: '第 1 轮回答正文尚未显示', emptyTurn: 1, needsRender: !tab.active };
             return now < renderDelay ? { pending: '网页尚未显示完整的问答记录' } : { remoteId, turns: [] };
           case 'LIST_MODELS':
             return { models: [] };
@@ -104,7 +123,7 @@ function browser(tabs: Tab[], renderDelay = 0) {
       deliver({ data: JSON.stringify({ id, type, provider: 'chatgpt-web', ...options }) });
     });
   }
-  return { request, tabs, created, navigated, removed, focused, scans, expanded, elapsed: () => now };
+  return { request, tabs, activated, probed, switches, created, navigated, removed, focused, scans, expanded, elapsed: () => now };
 }
 
 test('grouped history merges pin, project and open status and expands just one idle page', async () => {
@@ -185,8 +204,8 @@ test('only a missing ChatGPT tab is created, including double click and pending 
   assert.deepEqual(loading.navigated, []);
 });
 
-test('open, follow-up, manual history and capture reuse one idle tab without closing it', async () => {
-  for (const type of ['OPEN_CHATGPT', 'DISPATCH', 'HISTORY_READ', 'CAPTURE']) {
+test('open, follow-up and capture reuse one idle tab without closing it', async () => {
+  for (const type of ['OPEN_CHATGPT', 'DISPATCH', 'CAPTURE']) {
     const b = browser([{ id: 4, url: home + 'c/old', status: 'complete', active: false }], 7500);
     const result = await b.request(type);
     assert.equal(result.type, type === 'CAPTURE' ? 'COMPLETE' : type);
@@ -198,16 +217,15 @@ test('open, follow-up, manual history and capture reuse one idle tab without clo
   }
 });
 
-test('auto-sync never navigates, and a manual read may clean up only its own new tab', async () => {
+test('auto-sync never navigates and manual ChatGPT imports require an existing tab', async () => {
   const b = browser([{ id: 7, url: home }]);
   assert.equal((await b.request('HISTORY_READ', { remoteId: 'target', openOnly: true })).type, 'ERROR');
   assert.deepEqual(b.created, []);
   assert.deepEqual(b.navigated, []);
   const empty = browser([]);
-  assert.equal((await empty.request('HISTORY_READ')).type, 'HISTORY_READ');
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(empty.created.length, 1);
-  assert.deepEqual(empty.removed, empty.created);
+  assert.equal((await empty.request('HISTORY_READ')).type, 'ERROR');
+  assert.deepEqual(empty.created, []);
+  assert.deepEqual(empty.removed, []);
 });
 
 test('manual import keeps waiting on the same page while prompt and answer pairs are incomplete', async () => {
@@ -232,10 +250,10 @@ test('an incomplete import eventually fails without a partial result or an addit
   assert.equal(auth.elapsed(), 0);
 });
 
-test('drafts, streaming replies and in-flight work never cause a new tab or a redirect', async () => {
+test('open, send and capture never navigate away from drafts or streaming replies', async () => {
   for (const props of [{ draft: 'different' }, { state: 'STREAMING' }]) {
     const b = browser([{ id: 1, url: home + 'c/old', ...props }]);
-    for (const type of ['OPEN_CHATGPT', 'DISPATCH', 'HISTORY_READ', 'CAPTURE']) {
+    for (const type of ['OPEN_CHATGPT', 'DISPATCH', 'CAPTURE']) {
       assert.equal((await b.request(type)).type, 'ERROR');
     }
     assert.deepEqual(b.navigated, []);
@@ -302,11 +320,69 @@ test('history can read rendered answers before the page or composer is ready', a
   assert.deepEqual(b.navigated, []);
 });
 
-test('history prefers an existing sidebar link without a full page load', async () => {
-  const b = browser([{ id: 5, url: home + 'c/previous', status: 'complete', spa: true }]);
+test('manual ChatGPT import discards drafts on one tab and handles slow or stale sidebar switches', async () => {
+  for (const spa of ['success', 'slow', 'stale', undefined] as const) {
+    const b = browser([{ id: 5, url: home + 'c/previous', status: 'complete', draft: 'different', spa }]);
+    for (const remoteId of ['target', 'second']) {
+      b.tabs[0].state = 'IDLE';
+      b.tabs[0].draft = 'different';
+      const result = await b.request('HISTORY_READ', { remoteId });
+      assert.equal(result.type, 'HISTORY_READ', result.error);
+      assert.ok(b.tabs[0].url.endsWith('/c/' + remoteId));
+    }
+    assert.deepEqual(b.created, []);
+    assert.deepEqual(b.removed, []);
+    assert.deepEqual(b.switches, [5, 5]);
+    if (spa === 'success') assert.deepEqual(b.navigated, []);
+    if (!spa || spa === 'stale') assert.deepEqual(b.navigated, [5, 5]);
+  }
+});
+
+test('consecutive imports keep using the same tab even after it becomes active', async () => {
+  const b = browser([{ id: 5, url: home + 'c/previous', active: false, spa: 'success' },
+    { id: 6, url: home + 'c/other', active: true, draft: 'different' }]);
   assert.equal((await b.request('HISTORY_READ')).type, 'HISTORY_READ');
+  b.tabs[0].active = true;
+  b.tabs[1].active = false;
+  assert.equal((await b.request('HISTORY_READ', { remoteId: 'next' })).type, 'HISTORY_READ');
+  assert.deepEqual(b.switches, [5, 5]);
+  assert.equal(b.tabs[1].draft, 'different');
+  assert.deepEqual(b.created, []);
+});
+
+test('opening a failed ChatGPT import uses the same tab, never an external link or new tab', async () => {
+  const options = { remoteId: 'target', fromHistory: true };
+  const b = browser([{ id: 4, url: home + 'c/previous', draft: 'different', windowId: 3, spa: 'success' }]);
+  assert.equal((await b.request('OPEN_CHATGPT', options)).type, 'OPEN_CHATGPT');
+  assert.deepEqual(b.created, []);
+  assert.deepEqual(b.switches, [4]);
+  assert.deepEqual(b.focused, [3]);
+  const empty = browser([]);
+  assert.equal((await empty.request('OPEN_CHATGPT', options)).type, 'ERROR');
+  assert.deepEqual(empty.created, []);
+});
+
+test('auto-sync, streaming and temporary conversations cannot trigger a draft discard', async () => {
+  for (const props of [{}, { state: 'STREAMING' }, { url: home + 'c/private?temporary-chat=true' }]) {
+    const b = browser([{ id: 5, url: home + 'c/original', draft: 'different', ...props }]);
+    const result = await b.request('HISTORY_READ', { remoteId: 'target', openOnly: !Object.keys(props).length });
+    assert.equal(result.type, 'ERROR');
+    assert.deepEqual(b.switches, []);
+    assert.deepEqual(b.created, []);
+    assert.deepEqual(b.navigated, []);
+    assert.equal(b.tabs[0].draft, 'different');
+  }
+});
+
+test('history reads the already-open project chat without changing or closing its draft', async () => {
+  const url = home + 'g/g-p-ads/c/target?model=x';
+  const b = browser([{ id: 1, url: home, active: true }, { id: 5, url, draft: 'different' }]);
+  assert.equal((await b.request('HISTORY_READ')).type, 'HISTORY_READ');
+  assert.deepEqual(b.probed, [5]);
+  assert.deepEqual(b.created, []);
   assert.deepEqual(b.navigated, []);
-  assert.equal(b.tabs[0].url, target);
+  assert.deepEqual(b.removed, []);
+  assert.equal(b.tabs[1].draft, 'different');
 });
 
 test('other history sources merge open tabs with sidebar links and never navigate an unrelated tab', async () => {
@@ -336,4 +412,33 @@ test('other history sources merge open tabs with sidebar links and never navigat
     await new Promise<void>(resolve => setImmediate(resolve)); // cleanup follows the reply
     assert.deepEqual(b.removed, [102]);
   }
+});
+
+test('manual import wakes a stalled background tab once and restores the previous selection without window focus', async () => {
+  const tabs = () => [
+    { id: 1, windowId: 2, url: 'https://example.org/', active: true },
+    { id: 2, windowId: 2, url: target, active: false, visibleOnly: true },
+  ];
+  const manual = browser(tabs());
+  assert.equal((await manual.request('HISTORY_READ')).type, 'HISTORY_READ');
+  assert.deepEqual(manual.activated, [2, 1]);
+  assert.deepEqual(manual.focused, []);
+  assert.ok(manual.elapsed() < 5000);
+  const auto = browser(tabs(), 0, true);
+  assert.equal((await auto.request('HISTORY_READ', { remoteId: 'target', openOnly: true })).type, 'ERROR');
+  assert.deepEqual(auto.activated, []);
+  const inBrowser = browser(tabs(), 0, true);
+  assert.equal((await inBrowser.request('HISTORY_READ')).type, 'HISTORY_READ');
+  assert.deepEqual(inBrowser.activated, [2, 1]);
+  assert.deepEqual(inBrowser.focused, []);
+  const other = tabs();
+  other[1].url = home + 'c/old';
+  const switching = browser(other, 0, true);
+  assert.equal((await switching.request('HISTORY_READ')).type, 'HISTORY_READ');
+  assert.deepEqual(switching.activated, [2, 1]);
+  assert.equal(switching.elapsed(), 0);
+  assert.deepEqual(switching.created, []);
+  const empty = browser([{ id: 2, url: target, active: true, empty: true }]);
+  assert.equal((await empty.request('HISTORY_READ')).type, 'ERROR');
+  assert.ok(empty.elapsed() < 12000);
 });
